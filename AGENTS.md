@@ -1,134 +1,84 @@
-# AGENTS.md - Project Architecture & AI Coding Rules
+# AGENTS.md - `bare-rb` Gem (CLI & MCP Server)
 
-## 1. Project Overview & Philosophy
-We are building a modular, AI-first web application ecosystem in Ruby.
-- **Core Philosophy:** Explicit over implicit, zero framework magic, 100% Ruby (Backend + Views), No-Build Frontend (Zero custom JS), Strict Module Isolation.
-- **Architecture Pattern:** "Host & Modules" (Modular Monolith). Modules are completely independent Roda applications that DO NOT know about each other. Only the `Host` application mounts modules and passes context between them.
+## 1. What This Repository Is
+`bare-rb` is a **development-only gem** (CLI now, MCP server later) that **sets up a Host application and installs/configures isolated modules** in it. It is **NOT an application**: nothing in this repository is served, except the reference app in `sample_app/`.
+- **Delivery Model ("shadcn for Ruby backends"):** the gem copies plain, editable Ruby files into the user's repository so AI agents see 100% of the code. Generated apps list it as `gem "bare-rb", group: :development, require: false`; it is never loaded at runtime and never updates user files on its own.
+- **Generated App Architecture:** "Host & Modules" modular monolith (Falcon, Roda, Sequel + PostgreSQL, Rodauth, Phlex, Tailwind, HTMX). The rules for code *inside* generated apps live in [lib/bare/templates/app/AGENTS.md](lib/bare/templates/app/AGENTS.md), which is copied into every app. Follow it when editing templates or `sample_app/`.
+- **Gem Philosophy:** explicit over implicit; zero runtime dependencies (Ruby stdlib only: `optparse`, `fileutils`; an MCP SDK is the only planned exception); no ERB/templating engine — templates are real, runnable files copied verbatim, with a short, explicit list of substitutions in `Bare::AppGenerator#render`.
 
-## 2. Tech Stack (Strict Constraints)
-- **Language:** Ruby 4.0+ (with `YJIT` enabled at boot for sub-millisecond Roda + Phlex execution)
-- **Web Routing / Framework:** `Roda` (Routing tree architecture, Server-Sent Events streaming support)
-- **Database ORM:** `Sequel` (SQLite for dev/MVP, PostgreSQL ready)
-- **Authentication:** `Rodauth` (running inside an isolated Auth module)
-- **Views / Components:** `Phlex` (`phlex` gem - HTML written in 100% pure Ruby classes, **NO `.erb` files allowed**)
-- **Styling:** `TailwindCSS` (via standalone CLI / `tailwindcss-ruby`, wireframe/lo-fi black & white aesthetic)
-- **Interactivity & Animations:** `HTMX` (via CDN, including `htmx-ext-sse` for AI streaming) + Native HTML5 (`<dialog>`, Popover API, View Transitions API). **NO Node.js, NO package.json, NO custom JS files** (except a static `service-worker.js` for PWA).
-
-## 3. Directory Structure
+## 2. Directory Structure
 ```text
 /
-├── AGENTS.md                  # AI Agent instructions & specification (this file)
-├── config.ru                  # Rack entry point (enables RubyVM::YJIT and runs Host::App)
-├── Gemfile                    # Dependencies (roda, sequel, rodauth, phlex, tailwindcss-ruby, etc.)
-├── db/
-│   ├── migrations/            # Host & Module Sequel migrations
-│   └── db.rb                  # Sequel DB connection setup
-├── host/
-│   ├── app.rb                 # Main Host Roda Application (mounts modules, handles glue code)
-│   ├── context.rb             # Request context passed from Host to Modules (user_id, plan, etc.)
-│   └── ui/                    # Shared Base Phlex UI Components (Wireframe style)
-│       ├── layout.rb          # Main HTML5 Layout (includes HTMX CDN, Tailwind CSS, PWA manifest)
-│       ├── button.rb          # Host::UI::Button
-│       ├── input.rb           # Host::UI::Input
-│       ├── card.rb            # Host::UI::Card
-│       ├── badge.rb           # Host::UI::Badge (e.g., for credits/plan status)
-│       └── modal.rb           # Host::UI::Modal (Native HTML5 <dialog> + Popover API)
-└── modules/                   # ISOLATED MODULES (Injected via MCP)
-    ├── auth/                  # Module 1: Authentication (Rodauth + Phlex views)
-    ├── billing/               # Module 2: Subscriptions & Stripe Webhooks
-    ├── ai_chat/               # Module 3: AI Chat with SSE Streaming & Credit Usage
-    └── pwa/                   # Module 4: PWA Manifest & Service Worker endpoints
+├── AGENTS.md                  # This file: gem rules & roadmap
+├── bare-rb.gemspec            # Packages lib/ (incl. template dotfiles) and exe/
+├── Gemfile                    # gemspec + minitest, rake
+├── Rakefile                   # test, sample_app:generate, sample_app:test
+├── exe/bare                   # CLI entry point -> Bare::CLI
+├── lib/
+│   ├── bare.rb
+│   └── bare/
+│       ├── version.rb
+│       ├── cli.rb             # `bare new|version|help` (OptionParser)
+│       ├── app_generator.rb   # Copies templates/app; substitutes AppConfig::NAME (app_config.rb) and the Gemfile bare-rb line
+│       └── templates/
+│           ├── app/           # Source of truth for `bare new` (Roda "Large Applications" layout: app.rb, routes/, views/, migrate/, ...)
+│           └── modules/       # (planned) one directory per installable module
+├── test/                      # Gem tests: generator, CLI, sample_app drift check (no database needed)
+└── sample_app/                # Committed output of `bare new sample_app --bare-path ..`; runnable reference app
 ```
 
-## 4. Architecture & Isolation Rules (CRITICAL FOR AI AGENTS)
-1. **Zero Cross-Module Imports:** Code inside `modules/ai_chat/` MUST NEVER reference constants, models, or routes from `modules/auth/` or `modules/billing/`.
-2. **Database Isolation:** Each module only queries its own prefixed tables (e.g., `auth_accounts`, `billing_customers`, `ai_chat_threads`, `ai_chat_messages`). Modules link data using a loose `account_id` (integer/UUID) passed by the Host.
-3. **Host Glue Code & Context:** All inter-module communication happens in `host/app.rb` via Rack `env['host.context']`.
-   - **End-to-End Demo Flow:** `Host` extracts `user_id` from `Modules::Auth`, checks subscription status via `Modules::Billing` (`plan: "free" | "pro"`), and passes `{ user_id: 1, is_pro: true, upgrade_url: "/billing" }` inside `env['host.context']` to `Modules::AIChat`.
-4. **Shared UI Only:** Modules CAN use `Host::UI::Layout` and base components (`Host::UI::Button`, `Host::UI::Input`, etc.) to maintain a unified wireframe look.
-5. **100% Phlex Views:** Every view must be a `Phlex::HTML` class. Never generate `.erb` or `.html` files for views. Use HTMX attributes (`hx_post`, `hx_target`, `hx_swap: "innerHTML transition:true"`) directly inside Phlex components.
+## 3. Development Workflow & Rules
+1. **Templates are the source of truth.** Change `lib/bare/templates/app/`, then run `bundle exec rake sample_app:generate` to regenerate `sample_app/` (keeps its `Gemfile.lock`, `.bundle/` and built CSS; delete removed files by hand). If you prototype in `sample_app/`, port the change back to the template: `test/sample_app_test.rb` fails while they differ.
+2. **Two test suites:** `bundle exec rake test` (gem; fast, no DB) and `bundle exec rake sample_app:test` (generated app; Minitest + rack-test against PostgreSQL `sample_app_test`). Run both after changing templates.
+3. **Guarded substitutions:** every line rewritten by a generator is matched explicitly; if a template stops matching, generation raises instead of silently producing a broken app.
+4. **Never clobber user code:** generators refuse non-empty destinations; future `bare add` must refuse to overwrite existing files and must print every file it creates or edits.
+5. **No new runtime dependencies** in `bare-rb.gemspec` without discussing it first.
 
-## 5. UI/UX Guidelines (Raw Tailwind Wireframe)
-- Use a strict **Lo-Fi / Brutalist Wireframe** palette: `bg-white`, `text-black`, `border-black` or `border-zinc-300`, `bg-zinc-100` for hover states.
-- Keep Tailwind classes minimal and structural (`flex`, `grid`, `gap-4`, `p-4`, `border`).
-- Enable `hx_boost: "true"` and View Transitions (`hx_swap: "innerHTML transition:true"`) on the main container in `Host::UI::Layout`.
+## 4. MVP Implementation Roadmap
 
-## 6. Code Patterns & Examples
+### Phase 1: Host Template & Base UI (`lib/bare/templates/app`)
+- [x] Setup `Gemfile` (`falcon`, `roda`, `sequel`, `pg`, `rodauth`, `phlex`, `tailwindcss-ruby`), `Rakefile` (`db:create`, `db:migrate`, `db:new_migration`, `test`, `tailwind:*`, `server`), `config.ru` (with `RubyVM::YJIT.enable`), `app_config.rb` (`AppConfig::NAME`), `db.rb` (PostgreSQL with `fiber_concurrency` extension) and `models.rb`, in the Roda "Large Applications" directory layout.
+- [x] Create `Views::Layout` in Phlex (HTML5 boilerplate, HTMX CDN + SSE extension pinned with SRI, Tailwind CSS link, `<main hx-boost="true">`).
+- [x] Create base Phlex wireframe components `Views::UI::{Button, Input, Card, Badge, Modal}` (Modal uses native `<dialog>`).
+- [x] Create the Host `App < Roda` with `hash_branches` (`routes/*.rb`), helpers (`helpers/*.rb`) and `env['app.context']` initialization.
 
-### `config.ru` Boot Pattern (with YJIT)
-```ruby
-# frozen_string_literal: true
+### Phase 2: Gem Skeleton & `bare new`
+- [x] `bare-rb.gemspec` (no runtime dependencies), `exe/bare`, `Bare::CLI` (`new`, `version`, `help`), `Bare::AppGenerator`.
+- [x] `sample_app/` generated with `--bare-path ..` and committed; drift test; `rake sample_app:generate` and `rake sample_app:test`.
 
-RubyVM::YJIT.enable if defined?(RubyVM::YJIT)
+### Phase 3: Module Installer (`bare add <module>`)
+- [ ] Module templates in `lib/bare/templates/modules/<name>/` (files for `modules/<name>/`, migrations, and a small manifest with the mount path and required Host glue).
+- [ ] `bare add <module>`: copy files into `modules/<name>/`, copy migrations into `migrate/` under fresh UTC timestamps, create `routes/<prefix>.rb` (`App.hash_branch`) and `test/web/<prefix>_test.rb` (must render every module view, so a removed or changed `Views::UI::*` component fails the app's tests); only ever create new files (refuse to overwrite), so no existing Host file is edited.
+- [ ] `rake sample_app:generate` installs every module so `sample_app/` showcases all of them; the drift check must handle module migrations (deterministic timestamps).
 
-require_relative "host/app"
-run Host::App.freeze.app
-```
+Each module phase ships a module template in `lib/bare/templates/modules/<name>/`, installed with `bare add <name>` and showcased in `sample_app/`.
 
-### Roda + Phlex Route Pattern
-```ruby
-module Modules
-  module AIChat
-    class App < Roda
-      route do |r|
-        context = env['host.context'] || {}
-
-        r.root do
-          Views::ChatRoom.new(
-            user_id: context[:user_id],
-            is_pro: context[:is_pro],
-            upgrade_url: context[:upgrade_url]
-          ).call
-        end
-      end
-    end
-  end
-end
-```
-
-### Rodauth + Phlex Override Pattern
-```ruby
-plugin :rodauth do
-  enable :login, :logout, :create_account, :reset_password
-
-  login_view { Views::Login.new(rodauth: self).call }
-  create_account_view { Views::Register.new(rodauth: self).call }
-end
-```
-
-## 7. MVP Implementation Roadmap
-
-### Phase 1: Host Skeleton & Base UI
-- [ ] Setup `Gemfile`, `config.ru` (with `RubyVM::YJIT.enable`), and `db/db.rb` with Sequel (SQLite).
-- [ ] Create `Host::UI::Layout` in Phlex (HTML5 boilerplate, HTMX CDN + SSE extension, Tailwind CSS link, `<main hx-boost="true">`).
-- [ ] Create base Phlex wireframe components: `Button`, `Input`, `Card`, `Badge`, `Modal` (using native `<dialog>`).
-- [ ] Create `Host::App < Roda` with basic routing and `env['host.context']` initialization.
-
-### Phase 2: Module 1 - `Modules::Auth` (Rodauth + Phlex)
-- [ ] Create Sequel migration for `accounts` and `account_password_hashes`.
+### Phase 4: Module 1 - `Modules::Auth` (Rodauth + Phlex)
+- [ ] Create Sequel migration `migrate/<timestamp>_create_auth_tables.rb` for `accounts` and `account_password_hashes`.
 - [ ] Create `Modules::Auth::App < Roda` configuring `:rodauth` plugin (`:login`, `:logout`, `:create_account`, `:reset_password`).
 - [ ] Override default Rodauth views using Phlex classes (`Modules::Auth::Views::Login`, `Register`, `ResetPassword`).
-- [ ] Mount `Modules::Auth::App` inside `Host::App` at `/auth` and populate `env['host.context'][:user_id]`.
+- [ ] Mount `Modules::Auth::App` via `routes/auth.rb` at `/auth` and populate `env['app.context'][:user_id]`.
 
-### Phase 3: Module 2 - `Modules::Billing` (Subscriptions)
-- [ ] Create Sequel migration for `billing_customers` (`account_id`, `stripe_customer_id`, `plan`, `status`).
-- [ ] Expose a simple Ruby service method `Modules::Billing.pro_member?(account_id)` for the Host to query.
+### Phase 5: Module 2 - `Modules::Billing` (Subscriptions)
+- [ ] Create Sequel migration `migrate/<timestamp>_create_billing_customers.rb`.
 - [ ] Create `Modules::Billing::App < Roda` with routes:
   - `GET /` (Pricing wireframe table & current subscription status in Phlex).
-  - `POST /checkout` (Mock/Stripe upgrade action via HTMX that switches plan to `pro`).
+  - `POST /checkout` (Mock/Stripe checkout action via HTMX).
   - `POST /webhooks` (Webhook receiver updating `billing_customers`).
-- [ ] Mount in `Host::App` at `/billing`.
+- [ ] Mount via `routes/billing.rb` at `/billing`.
 
-### Phase 4: Module 3 - `Modules::AIChat` (Streaming Chat & Credit Limit)
-- [ ] Create Sequel migration for `ai_chat_threads`, `ai_chat_messages`, and `ai_chat_usage` (`account_id`, `messages_count`).
+### Phase 6: Module 3 - `Modules::AIChat` (Streaming Chat)
+- [ ] Create Sequel migration `migrate/<timestamp>_create_ai_chat_tables.rb` for `ai_chat_threads` and `ai_chat_messages`.
 - [ ] Create `Modules::AIChat::App < Roda` with routes:
-  - `GET /` (Wireframe chat interface in Phlex showing message history and remaining free credits badge).
-  - `POST /messages` (Validates credit limit: if `!context[:is_pro]` and `messages_count >= 3`, returns an HTMX prompt with `context[:upgrade_url]`; otherwise saves user message and triggers response).
-  - `GET /stream/:message_id` (Uses Roda `:streaming` plugin to stream AI response chunks via Server-Sent Events `text/event-stream` into the Phlex/HTMX chat bubble).
-- [ ] Mount in `Host::App` at `/chat`.
+  - `GET /` (Wireframe chat interface in Phlex showing message history).
+  - `POST /messages` (Saves the user message and triggers the response).
+  - `GET /stream/:message_id` (Uses Roda `:streaming` plugin on Falcon fibers to stream AI response chunks via Server-Sent Events `text/event-stream` into the Phlex/HTMX chat bubble).
+- [ ] Mount via `routes/chat.rb` at `/chat`.
 
-### Phase 5: Module 4 - `Modules::PWA`
+### Phase 7: Module 4 - `Modules::PWA`
 - [ ] Create `Modules::PWA::App < Roda` serving dynamic `/manifest.json`, static `/service-worker.js`, and a Phlex `/offline` view.
 
-### Phase 6: MCP Server (Delivery Mechanism)
-- [ ] Build a Ruby MCP server exposing tools: `list_modules`, `install_module(name)`, and `get_mounting_instructions(name)`.
+### Phase 8: MCP Server (`bare mcp`)
+- [ ] `bare mcp` starts a stdio MCP server inside the user's app (`bundle exec bare mcp`) exposing the same operations as the CLI as tools (list modules, add module, new migration), so AI agents set up and configure modules without hand-editing glue code.
+- [ ] Publish the gem; generated apps then use the released `bare-rb` instead of `--bare-path`.
+

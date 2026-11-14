@@ -1,0 +1,117 @@
+# frozen_string_literal: true
+
+require "rake/testtask"
+require "uri"
+require_relative "app_config"
+
+MIGRATIONS_DIR = File.expand_path("migrate", __dir__)
+TEST_DATABASE_URL = ENV.fetch("TEST_DATABASE_URL") { AppConfig.default_database_url(:test) }
+
+def database_url
+  ENV.fetch("DATABASE_URL") { AppConfig.default_database_url(:development) }
+end
+
+# Connects to the `postgres` maintenance database on the same server and
+# creates the target database unless it already exists.
+def create_database(url)
+  require "sequel"
+
+  uri = URI(url)
+  name = uri.path.delete_prefix("/")
+  abort "DATABASE_URL has no database name: #{url}" if name.empty?
+
+  maintenance_uri = uri.dup
+  maintenance_uri.path = "/postgres"
+
+  Sequel.connect(maintenance_uri.to_s) do |db|
+    if db[:pg_database].where(datname: name).empty?
+      db.run("CREATE DATABASE #{db.quote_identifier(name)}")
+      puts "Created database #{name}"
+    else
+      puts "Database #{name} already exists"
+    end
+  end
+end
+
+# Migrations are named <UTC timestamp>_<description>.rb (e.g. 20261113120000_create_auth_tables.rb)
+# so files from the app and from independently installed modules never collide.
+# TimestampMigrator records each applied filename in `schema_migrations`.
+def migrate_database(url)
+  require "sequel"
+  Sequel.extension :migration
+
+  Sequel.connect(url) do |db|
+    Sequel::TimestampMigrator.run(db, MIGRATIONS_DIR)
+  end
+  puts "Migrated #{URI(url).path.delete_prefix("/")}"
+end
+
+namespace :db do
+  desc "Create the database from DATABASE_URL (idempotent)"
+  task :create do
+    create_database(database_url)
+  end
+
+  desc "Run Sequel migrations from migrate/"
+  task :migrate do
+    migrate_database(database_url)
+  end
+
+  desc "Create an empty timestamped migration: rake db:new_migration[create_auth_tables]"
+  task :new_migration, [:name] do |_t, args|
+    name = args[:name].to_s
+    abort "Usage: rake db:new_migration[snake_case_name]" unless name.match?(/\A[a-z0-9_]+\z/)
+
+    path = File.join(MIGRATIONS_DIR, "#{Time.now.utc.strftime("%Y%m%d%H%M%S")}_#{name}.rb")
+    File.write(path, <<~RUBY)
+      # frozen_string_literal: true
+
+      Sequel.migration do
+        change do
+        end
+      end
+    RUBY
+    puts "Created #{path.delete_prefix("#{__dir__}/")}"
+  end
+end
+
+namespace :tailwind do
+  TAILWIND_ARGS = ["-i", "assets/app.css", "-o", "public/assets/app.css"].freeze
+
+  def tailwind(*args)
+    require "tailwindcss/ruby"
+    sh Tailwindcss::Ruby.executable, *TAILWIND_ARGS, *args
+  end
+
+  desc "Build public/assets/app.css"
+  task :build do
+    tailwind("--minify")
+  end
+
+  desc "Rebuild public/assets/app.css on change"
+  task :watch do
+    tailwind("--watch")
+  end
+end
+
+namespace :test do
+  desc "Create and migrate the test database"
+  task :prepare do
+    create_database(TEST_DATABASE_URL)
+    migrate_database(TEST_DATABASE_URL)
+  end
+end
+
+Rake::TestTask.new(:test) do |t|
+  t.libs << "test"
+  t.test_files = FileList["test/**/*_test.rb"]
+  t.warning = false
+end
+task test: "test:prepare"
+
+desc "Start Falcon on http://localhost:9292"
+task :server do
+  sh "bundle exec falcon serve --bind http://localhost:9292 --count 1"
+end
+
+task default: :test

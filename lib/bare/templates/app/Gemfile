@@ -1,0 +1,24 @@
+# frozen_string_literal: true
+
+source "https://rubygems.org"
+
+ruby file: ".ruby-version"
+
+gem "falcon"
+gem "phlex", "~> 2.0"
+gem "pg"
+gem "rake"
+gem "roda"
+gem "rodauth"
+gem "sequel"
+gem "tailwindcss-ruby"
+
+group :development do
+  # CLI & MCP server that scaffolded this app and installs modules. Never loaded at runtime.
+  gem "bare-rb", require: false
+end
+
+group :development, :test do
+  gem "minitest"
+  gem "rack-test"
+end
