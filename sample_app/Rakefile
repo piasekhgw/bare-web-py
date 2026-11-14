@@ -34,7 +34,7 @@ def create_database(url)
 end
 
 # Migrations are named <UTC timestamp>_<description>.rb (e.g. 20261113120000_create_auth_tables.rb)
-# so files from the app and from independently installed modules never collide.
+# so files from the app and from independently installed features never collide.
 # TimestampMigrator records each applied filename in `schema_migrations`.
 def migrate_database(url)
   require "sequel"

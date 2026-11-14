@@ -4,7 +4,7 @@ require "phlex"
 require_relative "../app_config"
 
 module Views
-  # Main HTML5 document shell shared by the Host and every module.
+  # Main HTML5 document shell shared by the Host and every feature.
   #
   #   render ::Views::Layout.new(title: "Chat") do
   #     h1 { "Hello" }
@@ -31,7 +31,7 @@ module Views
           meta(name: "viewport", content: "width=device-width, initial-scale=1")
           title { "#{@title} · #{AppConfig::NAME}" }
           link(rel: "stylesheet", href: "/assets/app.css")
-          # Modules::PWA adds <link rel="manifest" href="/manifest.json">.
+          # Features::PWA adds <link rel="manifest" href="/manifest.json">.
           script(src: HTMX_URL, integrity: HTMX_INTEGRITY, crossorigin: "anonymous", defer: true)
           script(src: HTMX_SSE_URL, integrity: HTMX_SSE_INTEGRITY, crossorigin: "anonymous", defer: true)
         end

@@ -1,4 +1,4 @@
 @import "tailwindcss";
 
 @source "../views";
-@source "../modules";
+@source "../features";

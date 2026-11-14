@@ -5,7 +5,7 @@ require_relative "models"
 require_relative "views/home"
 require_relative "views/not_found"
 
-# The Host: the only Roda app that knows about modules. It mounts them in
+# The Host: the only Roda app that knows about features. It mounts them in
 # routes/<prefix>.rb and passes them a request context in env["app.context"].
 class App < Roda
   opts[:root] = __dir__

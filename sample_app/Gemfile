@@ -14,7 +14,7 @@ gem "sequel"
 gem "tailwindcss-ruby"
 
 group :development do
-  # CLI & MCP server that scaffolded this app and installs modules. Never loaded at runtime.
+  # CLI & MCP server that scaffolded this app and installs features. Never loaded at runtime.
   gem "bare-rb", path: "..", require: false
 end
 
