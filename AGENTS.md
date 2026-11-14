@@ -12,7 +12,8 @@
 ├── AGENTS.md                  # This file: gem rules & roadmap
 ├── bare-rb.gemspec            # Packages lib/ (incl. template dotfiles) and exe/
 ├── Gemfile                    # gemspec + minitest, rake
-├── Rakefile                   # test, sample_app:generate, sample_app:test
+├── Rakefile                   # test (sample_app:* tasks come from rakelib/)
+├── rakelib/                   # sample_app.rake (sample_app:generate, sample_app:test) + SampleAppBuilder (also used by the drift check)
 ├── exe/bare                   # CLI entry point -> Bare::CLI
 ├── lib/
 │   ├── bare.rb
@@ -25,8 +26,7 @@
 │           ├── app/           # Source of truth for `bare new` (Roda "Large Applications" layout: app.rb, routes/, views/, migrate/, ...)
 │           └── features/      # One directory per installable feature, mirroring the app tree
 ├── test/                      # Gem tests: generator, installer, CLI, sample_app drift check (no database needed)
-│   ├── fixtures/features/     # Fake feature templates for installer tests
-│   └── support/               # SampleAppBuilder (shared by rake sample_app:generate and the drift check)
+│   └── fixtures/features/     # Fake feature templates for installer tests
 └── sample_app/                # Committed output of `bare new sample_app --bare-path ..` + every feature; runnable reference app
 ```
 
@@ -52,7 +52,7 @@
 ### Phase 3: Feature Installer (`bare add <feature>`)
 - [x] Feature templates in `lib/bare/templates/features/<name>/` mirror the app tree, no manifest: `features/<name>/...`, `migrate/<description>.rb` (no timestamp), `routes/<prefix>.rb` (`App.hash_branch`) and `test/web/<prefix>_test.rb` (must render every feature view, so a removed or changed `Views::UI::*` component fails the app's tests). Files are copied verbatim.
 - [x] `bare add <feature>` (`Bare::FeatureInstaller`): copies the template into the current app, prefixing migrations with UTC timestamps (+1s each); refuses if any target file, `features/<name>/` or the same migration (any timestamp) exists, writing nothing; never edits existing files (incl. Gemfile).
-- [x] `rake sample_app:generate` installs every feature (`test/support/sample_app_builder.rb`, fixed install times, so the drift check sees deterministic migration filenames).
+- [x] `rake sample_app:generate` installs every feature (`rakelib/sample_app_builder.rb`, fixed install times, so the drift check sees deterministic migration filenames).
 
 Each feature phase ships a feature template in `lib/bare/templates/features/<name>/`, installed with `bare add <name>` and showcased in `sample_app/`.
 

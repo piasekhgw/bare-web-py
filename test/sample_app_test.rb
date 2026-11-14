@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "support/sample_app_builder"
+require_relative "../rakelib/sample_app_builder"
 
 # sample_app/ is committed so it can be browsed and run, but its source of
 # truth is lib/bare/templates (app + features). This test fails when they drift apart.

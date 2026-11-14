@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "../../lib/bare"
+require_relative "../lib/bare"
 
 # Builds sample_app/: `bare new` plus every available feature. Shared by
 # `rake sample_app:generate` and the drift test. Fixed install times keep
