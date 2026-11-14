@@ -56,6 +56,8 @@ Follows the Roda ["Large Applications" conventions](https://github.com/jeremyeva
 ```
 Each feature is a small Roda app in the "Small Applications" layout under its own namespace, e.g. `features/auth/{app.rb, auth.rb, models.rb, models/, views/}` defining `Features::Auth::App` and the public methods of `Features::Auth` (in `auth.rb`).
 
+Install a feature with `bundle exec bare add <feature>` (run without a name to list them), then `bundle exec rake db:migrate test`. It only creates new files: `features/<name>/`, timestamped `migrate/*.rb`, `routes/<prefix>.rb` and `test/web/<prefix>_test.rb`; it aborts without writing anything if any of them already exists.
+
 ## 4. Architecture & Isolation Rules (CRITICAL FOR AI AGENTS)
 1. **Zero Cross-Feature Imports:** Code inside `features/ai_chat/` MUST NEVER reference constants, models, or routes from `features/auth/`.
 2. **Database Isolation:** Each feature only queries its own prefixed PostgreSQL tables (e.g., `auth_accounts`, `ai_chat_threads`, `ai_chat_messages`). Features link data using a loose `account_id` (integer/bigint) passed by the Host without cross-feature foreign keys.
@@ -96,6 +98,21 @@ class App
   end
 end
 ```
+
+### Mounting One Feature Twice (scoped instances)
+To get e.g. a front-office and a back-office chat from the same feature, do NOT copy or rename the feature. Mount it under a second prefix and let the Host pass the difference in `env['app.context']`; the feature stores it in a `scope` column and filters every query by it:
+```ruby
+# routes/admin_chat.rb
+require_relative "../features/ai_chat/app"
+
+class App
+  hash_branch("admin_chat") do |r|
+    env["app.context"] = env.fetch("app.context").merge(chat_scope: "backoffice").freeze
+    r.run Features::AIChat::App
+  end
+end
+```
+Copy the feature directory (new namespace, new table prefix) only when the two instances need different code.
 
 ### `db.rb` PostgreSQL + Falcon Fiber Pattern
 ```ruby

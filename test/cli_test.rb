@@ -37,12 +37,44 @@ class CLITest < Minitest::Test
     assert_includes err, "Unknown command: nope"
   end
 
+  def test_add_installs_feature_into_current_app
+    Dir.mktmpdir do |tmp|
+      run_cli("new", "acme", chdir: tmp)
+      app = File.join(tmp, "acme")
+
+      status, out, = run_cli("add", "demo", chdir: app)
+
+      assert_equal 0, status
+      assert_includes out, "create features/demo/app.rb"
+      assert_match %r{create migrate/\d{14}_create_demo_items\.rb}, out
+      assert_includes out, "bundle exec rake db:migrate test"
+      assert File.file?(File.join(app, "routes/demo.rb"))
+    end
+  end
+
+  def test_add_lists_features_and_reports_errors
+    Dir.mktmpdir do |tmp|
+      status, _, err = run_cli("add", chdir: tmp)
+      assert_equal 1, status
+      assert_includes err, "Available features: demo"
+
+      status, _, err = run_cli("add", "nope", chdir: tmp)
+      assert_equal 1, status
+      assert_includes err, "bare add: Unknown feature \"nope\""
+
+      status, _, err = run_cli("add", "demo", chdir: tmp)
+      assert_equal 1, status
+      assert_includes err, "not a bare-rb app"
+    end
+  end
+
   private
 
   def run_cli(*argv, chdir: Dir.pwd)
     out = StringIO.new
     err = StringIO.new
-    status = Dir.chdir(chdir) { Bare::CLI.new(out:, err:).run(argv) }
+    features_dir = File.expand_path("fixtures/features", __dir__)
+    status = Dir.chdir(chdir) { Bare::CLI.new(out:, err:, features_dir:).run(argv) }
     [status, out.string, err.string]
   end
 end

@@ -18,20 +18,23 @@
 │   ├── bare.rb
 │   └── bare/
 │       ├── version.rb
-│       ├── cli.rb             # `bare new|version|help` (OptionParser)
+│       ├── cli.rb             # `bare new|add|version|help` (OptionParser)
 │       ├── app_generator.rb   # Copies templates/app; substitutes AppConfig::NAME (app_config.rb) and the Gemfile bare-rb line
+│       ├── feature_installer.rb # Copies templates/features/<name> into an app; timestamps migrations; refuses any conflict
 │       └── templates/
 │           ├── app/           # Source of truth for `bare new` (Roda "Large Applications" layout: app.rb, routes/, views/, migrate/, ...)
-│           └── features/       # (planned) one directory per installable feature
-├── test/                      # Gem tests: generator, CLI, sample_app drift check (no database needed)
-└── sample_app/                # Committed output of `bare new sample_app --bare-path ..`; runnable reference app
+│           └── features/      # One directory per installable feature, mirroring the app tree
+├── test/                      # Gem tests: generator, installer, CLI, sample_app drift check (no database needed)
+│   ├── fixtures/features/     # Fake feature templates for installer tests
+│   └── support/               # SampleAppBuilder (shared by rake sample_app:generate and the drift check)
+└── sample_app/                # Committed output of `bare new sample_app --bare-path ..` + every feature; runnable reference app
 ```
 
 ## 3. Development Workflow & Rules
-1. **Templates are the source of truth.** Change `lib/bare/templates/app/`, then run `bundle exec rake sample_app:generate` to regenerate `sample_app/` (keeps its `Gemfile.lock`, `.bundle/` and built CSS; delete removed files by hand). If you prototype in `sample_app/`, port the change back to the template: `test/sample_app_test.rb` fails while they differ.
+1. **Templates are the source of truth.** Change `lib/bare/templates/`, then run `bundle exec rake sample_app:generate` to regenerate `sample_app/` (keeps its `Gemfile.lock`, `.bundle/` and built CSS; delete removed files by hand). If you prototype in `sample_app/`, port the change back to the template: `test/sample_app_test.rb` fails while they differ.
 2. **Two test suites:** `bundle exec rake test` (gem; fast, no DB) and `bundle exec rake sample_app:test` (generated app; Minitest + rack-test against PostgreSQL `sample_app_test`). Run both after changing templates.
 3. **Guarded substitutions:** every line rewritten by a generator is matched explicitly; if a template stops matching, generation raises instead of silently producing a broken app.
-4. **Never clobber user code:** generators refuse non-empty destinations; future `bare add` must refuse to overwrite existing files and must print every file it creates or edits.
+4. **Never clobber user code:** `bare new` refuses non-empty destinations; `bare add` only creates new files (any conflict aborts before writing) and prints every file it creates.
 5. **No new runtime dependencies** in `bare-rb.gemspec` without discussing it first.
 
 ## 4. MVP Implementation Roadmap
@@ -47,9 +50,9 @@
 - [x] `sample_app/` generated with `--bare-path ..` and committed; drift test; `rake sample_app:generate` and `rake sample_app:test`.
 
 ### Phase 3: Feature Installer (`bare add <feature>`)
-- [ ] Feature templates in `lib/bare/templates/features/<name>/` (files for `features/<name>/`, migrations, and a small manifest with the mount path and required Host glue).
-- [ ] `bare add <feature>`: copy files into `features/<name>/`, copy migrations into `migrate/` under fresh UTC timestamps, create `routes/<prefix>.rb` (`App.hash_branch`) and `test/web/<prefix>_test.rb` (must render every feature view, so a removed or changed `Views::UI::*` component fails the app's tests); only ever create new files (refuse to overwrite), so no existing Host file is edited.
-- [ ] `rake sample_app:generate` installs every feature so `sample_app/` showcases all of them; the drift check must handle feature migrations (deterministic timestamps).
+- [x] Feature templates in `lib/bare/templates/features/<name>/` mirror the app tree, no manifest: `features/<name>/...`, `migrate/<description>.rb` (no timestamp), `routes/<prefix>.rb` (`App.hash_branch`) and `test/web/<prefix>_test.rb` (must render every feature view, so a removed or changed `Views::UI::*` component fails the app's tests). Files are copied verbatim.
+- [x] `bare add <feature>` (`Bare::FeatureInstaller`): copies the template into the current app, prefixing migrations with UTC timestamps (+1s each); refuses if any target file, `features/<name>/` or the same migration (any timestamp) exists, writing nothing; never edits existing files (incl. Gemfile).
+- [x] `rake sample_app:generate` installs every feature (`test/support/sample_app_builder.rb`, fixed install times, so the drift check sees deterministic migration filenames).
 
 Each feature phase ships a feature template in `lib/bare/templates/features/<name>/`, installed with `bare add <name>` and showcased in `sample_app/`.
 

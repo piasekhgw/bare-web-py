@@ -6,19 +6,19 @@ SAMPLE_APP_DIR = File.expand_path("sample_app", __dir__)
 
 Rake::TestTask.new(:test) do |t|
   t.libs << "test" << "lib"
-  t.test_files = FileList["test/**/*_test.rb"]
+  t.test_files = FileList["test/*_test.rb"]
   t.warning = false
 end
 
 namespace :sample_app do
-  desc "Regenerate sample_app/ from lib/bare/templates/app (keeps Gemfile.lock and build output)"
+  desc "Regenerate sample_app/ from lib/bare/templates (app + every feature; keeps Gemfile.lock and build output)"
   task :generate do
     require "tmpdir"
-    require_relative "lib/bare/app_generator"
+    require_relative "test/support/sample_app_builder"
 
     Dir.mktmpdir do |tmp|
       staging = File.join(tmp, "sample_app")
-      Bare::AppGenerator.new(name: "sample_app", destination: staging, bare_path: "..").generate
+      SampleAppBuilder.build(staging)
       FileUtils.mkdir_p(SAMPLE_APP_DIR)
       FileUtils.cp_r("#{staging}/.", SAMPLE_APP_DIR)
     end
