@@ -6,7 +6,7 @@ Gem::Specification.new do |spec|
   spec.name = "bare-rb"
   spec.version = Bare::VERSION
   spec.authors = ["Wojciech Piasecki"]
-  spec.summary = "Development-only CLI & MCP server that scaffolds bare-rb apps and installs features as plain Ruby files."
+  spec.summary = "Development-only CLI that scaffolds bare-rb apps and installs features as plain Ruby files."
   spec.license = "MIT"
   spec.required_ruby_version = ">= 4.0"
 

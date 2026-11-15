@@ -68,6 +68,40 @@ class CLITest < Minitest::Test
     end
   end
 
+  def test_extend_installs_extension_and_list_marks_it
+    Dir.mktmpdir do |tmp|
+      run_cli("new", "acme", chdir: tmp)
+      app = File.join(tmp, "acme")
+      assert_equal "Features (bare add <feature>) and their extensions (bare extend <feature> <extension>):\n" \
+                   "  demo\n    extra\n", run_cli("list", chdir: app)[1]
+      run_cli("add", "demo", chdir: app)
+
+      status, out, = run_cli("extend", "demo", "extra", chdir: app)
+
+      assert_equal 0, status
+      assert_includes out, "create features/demo/extensions/extra.rb"
+      assert_includes out, "read the setup notes at the top of features/demo/extensions/extra.rb"
+      assert_includes out, "bundle exec rake db:migrate test"
+      assert_includes run_cli("list", chdir: app)[1], "  demo [installed]\n    extra [installed]\n"
+    end
+  end
+
+  def test_extend_reports_errors
+    Dir.mktmpdir do |tmp|
+      run_cli("new", "acme", chdir: tmp)
+      app = File.join(tmp, "acme")
+
+      status, _, err = run_cli("extend", "demo", chdir: app)
+      assert_equal 1, status
+      assert_includes err, "Usage: bare extend <feature> <extension>"
+      assert_includes err, "    extra"
+
+      status, _, err = run_cli("extend", "demo", "extra", chdir: app)
+      assert_equal 1, status
+      assert_includes err, "bare extend: demo is not installed"
+    end
+  end
+
   private
 
   def run_cli(*argv, chdir: Dir.pwd)

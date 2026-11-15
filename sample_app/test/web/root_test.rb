@@ -53,7 +53,7 @@ class RootTest < Minitest::Test
   def test_app_context_is_initialized
     get "/"
 
-    assert_equal({ user_id: nil }, last_request.env["app.context"])
+    assert_equal({ account_id: nil }, last_request.env["app.context"])
     assert_predicate last_request.env["app.context"], :frozen?
   end
 end

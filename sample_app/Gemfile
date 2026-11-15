@@ -4,7 +4,9 @@ source "https://rubygems.org"
 
 ruby file: ".ruby-version"
 
+gem "bcrypt"
 gem "falcon"
+gem "mail"
 gem "phlex", "~> 2.0"
 gem "pg"
 gem "rake"
@@ -14,7 +16,7 @@ gem "sequel"
 gem "tailwindcss-ruby"
 
 group :development do
-  # CLI & MCP server that scaffolded this app and installs features. Never loaded at runtime.
+  # CLI that scaffolded this app and installs features (`bare list`). Never loaded at runtime.
   gem "bare-rb", path: "..", require: false
 end
 
@@ -22,3 +24,5 @@ group :development, :test do
   gem "minitest"
   gem "rack-test"
 end
+
+gem "jwt"

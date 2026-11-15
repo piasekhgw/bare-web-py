@@ -10,6 +10,11 @@ class FeatureInstallerTest < Minitest::Test
     assert_equal ["demo"], Bare::FeatureInstaller.available(templates_dir: FIXTURES_DIR)
   end
 
+  def test_extensions_lists_extension_directories_of_a_feature
+    assert_equal ["extra"], Bare::FeatureInstaller.extensions("demo", templates_dir: FIXTURES_DIR)
+    assert_empty Bare::FeatureInstaller.extensions("nope", templates_dir: FIXTURES_DIR)
+  end
+
   def test_copies_files_and_timestamps_migrations
     in_app do |app|
       created = install(app)
@@ -78,6 +83,66 @@ class FeatureInstallerTest < Minitest::Test
     end
   end
 
+  def test_installed
+    in_app do |app|
+      refute installer(app).installed?
+      refute installer(app, extension: "extra").installed?
+
+      install(app)
+      assert installer(app).installed?
+      refute installer(app, extension: "extra").installed?
+
+      install(app, extension: "extra")
+      assert installer(app, extension: "extra").installed?
+    end
+  end
+
+  def test_extension_copies_files_into_installed_feature
+    in_app do |app|
+      install(app)
+
+      created = install(app, extension: "extra", time: TIME + 60)
+
+      assert_equal %w[
+        features/demo/extensions/extra.rb
+        migrate/20260102030505_create_demo_extras.rb
+      ], created
+      created.each { assert File.file?(File.join(app, it)), it }
+    end
+  end
+
+  def test_extension_requires_installed_feature
+    in_app do |app|
+      error = assert_raises(Bare::FeatureInstaller::Error) { install(app, extension: "extra") }
+
+      assert_includes error.message, "run `bare add demo` first"
+      assert_empty Dir.children(File.join(app, "migrate"))
+    end
+  end
+
+  def test_extension_refuses_second_install
+    in_app do |app|
+      install(app)
+      install(app, extension: "extra")
+
+      error = assert_raises(Bare::FeatureInstaller::Error) { install(app, extension: "extra", time: TIME + 3600) }
+      assert_includes error.message, "Cannot install demo extra"
+      assert_includes error.message, "features/demo/extensions/extra.rb"
+    end
+  end
+
+  def test_unknown_extension
+    in_app do |app|
+      install(app)
+
+      error = assert_raises(Bare::FeatureInstaller::Error) { install(app, extension: "../extra") }
+      assert_includes error.message, "Unknown extension \"demo ../extra\" (available: extra)"
+
+      error = assert_raises(Bare::FeatureInstaller::Error) { install(app, name: "..", extension: "demo") }
+      assert_includes error.message, "Unknown feature \"..\""
+    end
+  end
+
   private
 
   def in_app
@@ -88,8 +153,12 @@ class FeatureInstallerTest < Minitest::Test
     end
   end
 
-  def install(app, name: "demo", time: TIME)
-    Bare::FeatureInstaller.new(name:, app_root: app, time:, templates_dir: FIXTURES_DIR).install
+  def installer(app, name: "demo", extension: nil, time: TIME)
+    Bare::FeatureInstaller.new(name:, extension:, app_root: app, time:, templates_dir: FIXTURES_DIR)
+  end
+
+  def install(app, **)
+    installer(app, **).install
   end
 
   def write(app, relative, content)

@@ -13,6 +13,8 @@ module Bare
       Commands:
         new <app_name> [--bare-path PATH]   Scaffold a new bare-rb application
         add <feature>                       Install a feature into the app in the current directory
+        extend <feature> <extension>        Add an extension to a feature installed in the current app
+        list                                List features and their extensions
         version                             Print the bare-rb version
         help                                Show this message
     TEXT
@@ -30,6 +32,8 @@ module Bare
       case command
       when "new" then new_app(args)
       when "add" then add_feature(args)
+      when "extend" then extend_feature(args)
+      when "list" then list
       when "version", "--version", "-v"
         @out.puts VERSION
         0
@@ -75,13 +79,51 @@ module Bare
         return 1
       end
 
-      created = FeatureInstaller.new(name: args.first, app_root: Dir.pwd, templates_dir: @features_dir).install
+      install("add", name: args.first)
+    end
+
+    def extend_feature(args)
+      unless args.size == 2
+        @err.puts "Usage: bare extend <feature> <extension>", ""
+        list(@err)
+        return 1
+      end
+
+      name, extension = args
+      install("extend", name:, extension:) do |created|
+        notes = "features/#{name}/extensions/#{extension}.rb"
+        @out.puts "  read the setup notes at the top of #{notes}" if created.include?(notes)
+      end
+    end
+
+    def install(command, **)
+      installer = FeatureInstaller.new(**, app_root: Dir.pwd, templates_dir: @features_dir)
+      created = installer.install
       created.each { @out.puts "create #{it}" }
-      @out.puts "", "Next steps:", "  bundle exec rake db:migrate test"
+      @out.puts "", "Next steps:"
+      yield created if block_given?
+      @out.puts "  bundle exec rake db:migrate test"
       0
     rescue FeatureInstaller::Error => e
-      @err.puts "bare add: #{e.message}"
+      @err.puts "bare #{command}: #{e.message}"
       1
+    end
+
+    # Marks what is installed in the current directory.
+    def list(io = @out)
+      io.puts "Features (bare add <feature>) and their extensions (bare extend <feature> <extension>):"
+      FeatureInstaller.available(templates_dir: @features_dir).each do |name|
+        io.puts "  #{name}#{installed_mark(name:)}"
+        FeatureInstaller.extensions(name, templates_dir: @features_dir).each do |extension|
+          io.puts "    #{extension}#{installed_mark(name:, extension:)}"
+        end
+      end
+      0
+    end
+
+    def installed_mark(**)
+      installer = FeatureInstaller.new(**, app_root: Dir.pwd, templates_dir: @features_dir)
+      installer.installed? ? " [installed]" : ""
     end
   end
 end
