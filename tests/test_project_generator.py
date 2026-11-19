@@ -1,0 +1,60 @@
+from pathlib import Path
+
+import pytest
+
+from bare.project_generator import Error, ProjectGenerator, template_files
+
+
+def generate(destination: Path, *, name="my_project", bare_path=None) -> None:
+    ProjectGenerator(name=name, destination=destination, bare_path=bare_path).generate()
+
+
+def test_copies_every_template_file_including_dotfiles(tmp_path):
+    destination = tmp_path / "project"
+    generate(destination)
+
+    generated = sorted(path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file())
+    assert generated == template_files()
+    assert ".gitignore" in generated
+    assert ".python-version" in generated
+    assert "alembic/versions/20200101000000_create_set_updated_at_function.py" in generated
+    assert not [path for path in generated if "__pycache__" in path or path.endswith(".pyc")]
+
+
+def test_sets_project_name(tmp_path):
+    generate(tmp_path / "project", name="acme-shop")
+
+    assert 'NAME = "acme-shop"' in (tmp_path / "project" / "app" / "config.py").read_text()
+    assert 'name = "acme-shop"' in (tmp_path / "project" / "pyproject.toml").read_text()
+
+
+def test_pyproject_uses_released_package_by_default(tmp_path):
+    generate(tmp_path / "project")
+
+    pyproject = (tmp_path / "project" / "pyproject.toml").read_text()
+    assert '"bare-py' in pyproject
+    assert "[tool.uv.sources]" not in pyproject
+
+
+def test_pyproject_can_point_at_local_checkout(tmp_path):
+    generate(tmp_path / "project", bare_path="../bare-py")
+
+    pyproject = (tmp_path / "project" / "pyproject.toml").read_text()
+    assert '[tool.uv.sources]\nbare-py = { path = "../bare-py", editable = true }\n\n[tool.uv]\n' in pyproject
+
+
+@pytest.mark.parametrize("name", ["", "Acme", "1app", "my app", "../evil", "app\n"])
+def test_rejects_invalid_names(tmp_path, name):
+    with pytest.raises(Error):
+        generate(tmp_path / "project", name=name)
+    assert not (tmp_path / "project").exists()
+
+
+def test_refuses_non_empty_destination(tmp_path):
+    destination = tmp_path / "project"
+    destination.mkdir()
+    (destination / "keep.txt").write_text("mine")
+
+    with pytest.raises(Error, match="not empty"):
+        generate(destination)
+    assert [path.name for path in destination.iterdir()] == ["keep.txt"]

@@ -1,0 +1,29 @@
+[project]
+name = "bare-py"
+version = "0.1.0"
+description = "Development-only CLI that scaffolds a bare-py project with a Host and installs isolated modules as plain Python files."
+license = "MIT"
+authors = [{ name = "Wojciech Piasecki" }]
+requires-python = ">=3.12"
+# No runtime dependencies (see AGENTS.md).
+dependencies = []
+
+[project.scripts]
+bare = "bare.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "bare"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# scripts/sample_app_builder.py, used by the sample_app drift test.
+pythonpath = ["scripts"]
+# Fixture module templates contain test_*.py files of their own.
+norecursedirs = ["fixtures"]

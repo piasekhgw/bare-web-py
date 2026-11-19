@@ -1,0 +1,45 @@
+[project]
+name = "my_app"
+version = "0.1.0"
+requires-python = ">=3.15"
+dependencies = [
+    "alembic>=1.20",
+    "fastapi>=0.163",
+    "fastapi-cli>=0.0.34",
+    "htpy>=26.5",
+    "itsdangerous>=2.2",
+    "psycopg[binary]>=3.3",
+    "pwdlib[argon2]>=0.4",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "pytailwindcss>=0.4",
+    "python-multipart>=0.0.34",
+    "sqlalchemy[asyncio]>=2.1",
+    "uvicorn>=0.54",
+]
+
+[dependency-groups]
+dev = [
+    # CLI that scaffolded this project and installs modules (`uv run bare list`). Never imported at runtime.
+    "bare-py",
+    "httpx>=0.28",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+]
+
+[tool.uv]
+# An application, not a library: `uv sync` installs its dependencies only.
+package = false
+
+[tool.fastapi]
+# The app `uv run fastapi dev` / `uv run fastapi run` serve.
+entrypoint = "app.main:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--import-mode=importlib"]
+asyncio_mode = "auto"
+# One event loop for the whole run: the database engine's pool lives on it.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"

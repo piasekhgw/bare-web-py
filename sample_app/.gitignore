@@ -1,3 +1,5 @@
-/.bundle/
+/.venv/
 /.env
-/public/assets/app.css
+/static/app.css
+__pycache__/
+.pytest_cache/

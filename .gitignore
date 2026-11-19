@@ -1,2 +1,4 @@
-/.bundle/
-/pkg/
+/.venv/
+/dist/
+__pycache__/
+.pytest_cache/

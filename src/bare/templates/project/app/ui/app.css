@@ -1,0 +1,3 @@
+/* Tailwind CSS input, compiled to static/app.css (see AGENTS.md). Classes are
+   collected from every file in app/: the Host's and every module's views. */
+@import "tailwindcss" source("..");
