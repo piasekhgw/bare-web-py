@@ -13,6 +13,7 @@
 - `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec and install skills for the selected coding agents.
 - `bare design --schema`: output the JSON Schema generated from the strict Pydantic dependency graph models.
 - `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan from the current root graph (`dependencies.json`) and draft (`dependencies.draft.json`). Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
+- `bare design <change-id> --generate <brief-file>`: ask the configured designer for the complete target graph with the generated JSON Schema as a native output constraint, then validate and save it. Use `--designer codex` or `--designer claude` to select the agent CLI.
 - `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization.
 - `bare check [module]`: rerun deterministic checks independently.
 

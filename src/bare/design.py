@@ -6,7 +6,7 @@ from typing import Any
 
 from bare import graph as graphs
 from bare import specs as spec_tools
-from bare.errors import ValidationError
+from bare.errors import UsageError, ValidationError
 from bare.graph import DependencyGraph, Plan
 from bare.openspec import OpenSpec
 from bare.project import Project
@@ -39,6 +39,38 @@ def context(project: Project) -> dict[str, Any]:
     else:
         data["dependencies"] = current.to_json()
     return data
+
+
+def graph_prompt(project: Project, change_id: str, brief: str) -> str:
+    """Build the input for a separate graph-only model call."""
+    if not brief.strip():
+        raise UsageError("the graph design brief is empty")
+    change = project.require_change(change_id)
+    current = graphs.load(project.graph_path)
+    files = [change / "proposal.md", change / "design.md", *sorted((change / "specs").rglob("spec.md"))]
+    try:
+        artifacts = "\n\n".join(
+            f"--- {path.relative_to(change)} ---\n{path.read_text(encoding='utf-8')}"
+            for path in files
+            if path.is_file()
+        )
+    except (OSError, UnicodeError) as error:
+        raise ValidationError(f"cannot read the OpenSpec design for {change_id!r}: {error}") from None
+    return f"""+Generate the complete target dependency graph for change {change_id!r}.
+Use the design brief and OpenSpec artifacts as input. Return the graph as your final structured response.
+Retain unaffected modules and edges. Include added modules and omit removed modules.
+Use capability names for direct dependencies. Keep the capability graph acyclic.
+Keep feature logic local and prefer cohesive capabilities with few direct dependencies.
+
+Current graph:
+{current.dumps()}
+
+Design brief:
+{brief}
+
+OpenSpec change artifacts:
+{artifacts}
+"""
 
 
 def validate(project: Project, openspec: OpenSpec, change_id: str, *, target: DependencyGraph | None = None) -> Design:

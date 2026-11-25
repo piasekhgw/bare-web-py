@@ -99,6 +99,8 @@ class CLI:
         return data, errors.OK
 
     def _design(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        if args.designer is not None and args.generate is None:
+            raise UsageError("--designer requires --generate")
         if args.schema:
             if args.change_id is not None:
                 raise UsageError("--schema does not take a change ID")
@@ -106,8 +108,9 @@ class CLI:
             if not self.json:
                 self._puts(json.dumps(schema, indent=2))
             return {"schema": schema}, errors.OK
-        if args.dependencies is not None and args.change_id is None:
-            raise UsageError("--dependencies requires a change ID")
+        source = args.generate if args.generate is not None else args.dependencies
+        if source is not None and args.change_id is None:
+            raise UsageError("--generate and --dependencies require a change ID")
         project = find_project(self.cwd)
         context = designs.context(project)
         if args.change_id is None:
@@ -115,14 +118,20 @@ class CLI:
                 self._puts(json.dumps(context, indent=2))
             return {"context": context}, errors.OK
         target = None
-        if args.dependencies is not None:
+        if source is not None:
             project.require_change(args.change_id)
-            source = args.dependencies
             try:
                 submitted = sys.stdin.read() if source == "-" else (self.cwd / source).read_text(encoding="utf-8")
             except (OSError, UnicodeError) as error:
-                raise ValidationError(f"cannot read dependency graph from {source}: {error}") from None
-            target = graphs.parse(submitted, source="stdin" if source == "-" else source)
+                raise ValidationError(f"cannot read design input from {source}: {error}") from None
+            label = "stdin" if source == "-" else source
+            if args.generate is not None:
+                prompt = designs.graph_prompt(project, args.change_id, submitted)
+                submitted = runner.generate_graph(
+                    project.root, prompt, graphs.DependencyGraph.model_json_schema(), designer=args.designer
+                )
+                label = "structured graph output"
+            target = graphs.parse(submitted, source=label)
         design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
         if target is not None:
             path = project.draft_graph_path
@@ -259,6 +268,10 @@ def _parser() -> argparse.ArgumentParser:
     design_input.add_argument(
         "--dependencies", metavar="FILE", help="submit a target dependency graph (use - for stdin)"
     )
+    design_input.add_argument(
+        "--generate", metavar="BRIEF", help="generate a structured target graph from a design brief (use - for stdin)"
+    )
+    design.add_argument("--designer", choices=runner.STRUCTURED_DESIGNERS, help="agent CLI for --generate")
 
     approve = command("approve", "a human approves a validated change (interactive terminal only)")
     approve.add_argument("change_id")

@@ -14,13 +14,15 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
-from bare.errors import UsageError
+from bare.errors import ToolError, UsageError
 from bare.prompts import RESULT_FILE
 
 ROLES = ("tester", "coder", "auditor")
 DEFAULT_TIMEOUT = 3600
+STRUCTURED_DESIGNERS = ("codex", "claude")
 # "{prompt}" is replaced by the prompt; without it the prompt goes to stdin.
 PRESETS: dict[str, list[str]] = {
     "claude": [
@@ -143,12 +145,88 @@ class Runners:
 
 def configured(root: Path) -> Runners:
     """The runners of [tool.bare] in the application's pyproject.toml."""
-    try:
-        config = tomllib.loads((root / "pyproject.toml").read_text()).get("tool", {}).get("bare", {})
-    except (OSError, tomllib.TOMLDecodeError) as error:
-        raise UsageError(f"cannot read [tool.bare] from pyproject.toml: {error}") from None
+    config = _configuration(root)
     runner = config.get("runner", "claude")
     return Runners(implementer=_runner(config, runner), auditor=_runner(config, config.get("auditor", runner)))
+
+
+def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer: str | None = None) -> str:
+    """Ask a coding-agent CLI for schema-constrained output and return its graph JSON."""
+    config = _configuration(root)
+    name = designer or config.get("designer", config.get("runner", "claude"))
+    if name not in STRUCTURED_DESIGNERS:
+        raise UsageError(
+            f"Structured graph generation is unavailable for {name!r}. "
+            "Use --designer codex or --designer claude, or set [tool.bare] designer."
+        )
+    schema_json = json.dumps(schema)
+    timeout = _timeout(config)
+    with TemporaryDirectory(prefix="bare-design-") as temp:
+        workdir = Path(temp)
+        output = workdir / "result.json"
+        if name == "codex":
+            schema_file = workdir / "schema.json"
+            schema_file.write_text(schema_json, encoding="utf-8")
+            command = [
+                "codex",
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--output-schema",
+                str(schema_file),
+                "--output-last-message",
+                str(output),
+                "-",
+            ]
+        else:
+            command = [
+                "claude",
+                "--print",
+                "--no-session-persistence",
+                "--tools",
+                "",
+                "--disallowedTools",
+                "mcp__*",
+                "--output-format",
+                "json",
+                "--json-schema",
+                schema_json,
+            ]
+        try:
+            result = subprocess.run(
+                command, cwd=workdir, input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=timeout
+            )
+        except FileNotFoundError:
+            raise ToolError(f"{name} CLI was not found on PATH") from None
+        except subprocess.TimeoutExpired:
+            raise ToolError(f"{name} structured graph generation timed out after {timeout}s") from None
+        if result.returncode:
+            diagnostics = result.stderr.strip() or result.stdout.strip()
+            raise ToolError(
+                f"{name} structured graph generation failed (exit code {result.returncode})",
+                details=[diagnostics[-4000:]] if diagnostics else [],
+            )
+        if name == "codex":
+            try:
+                return output.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as error:
+                raise ToolError(f"codex returned no readable structured graph: {error}") from None
+        try:
+            envelope = json.loads(result.stdout)
+        except ValueError:
+            raise ToolError("Claude Code returned an invalid JSON response") from None
+        if not isinstance(envelope, dict) or envelope.get("is_error") or "structured_output" not in envelope:
+            raise ToolError("Claude Code returned no structured graph")
+        return json.dumps(envelope["structured_output"])
+
+
+def _configuration(root: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads((root / "pyproject.toml").read_text()).get("tool", {}).get("bare", {})
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise UsageError(f"cannot read [tool.bare] from pyproject.toml: {error}") from None
 
 
 def _runner(config: dict[str, Any], name: Any) -> CommandRunner:
@@ -159,7 +237,11 @@ def _runner(config: dict[str, Any], name: Any) -> CommandRunner:
             f"[tool.bare] runner {name!r}: use a preset ({', '.join(PRESETS)}) "
             f'or define [tool.bare.runners.{name}] command = [..., "{{prompt}}"]'
         )
+    return CommandRunner(command=list(command), timeout=_timeout(config))  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _timeout(config: dict[str, Any]) -> int:
     timeout = config.get("timeout", DEFAULT_TIMEOUT)
     if not isinstance(timeout, int) or timeout <= 0:
         raise UsageError("[tool.bare] timeout must be a positive number of seconds")
-    return CommandRunner(command=list(command), timeout=timeout)  # pyright: ignore[reportUnknownArgumentType]
+    return timeout

@@ -6,8 +6,9 @@ import pytest
 from conftest import FakeOpenSpec, approve
 from test_scheduler import Commands, good
 
-from bare import errors
+from bare import errors, runner
 from bare.cli import CLI
+from bare.graph import DependencyGraph
 from bare.initializer import parse_tools
 from bare.runner import FakeRunner, Runners
 
@@ -255,3 +256,46 @@ def test_design_submits_and_serializes_a_target(about_project):
     assert status == errors.CHECK_FAILED
     assert any("is not the ID of a module" in error for error in json.loads(out)["errors"])
     assert graph.read_bytes() == original
+
+
+def test_design_generates_and_validates_a_structured_draft(about_project, monkeypatch):
+    draft = about_project / "dependencies.draft.json"
+    expected = json.loads(draft.read_text())
+    draft.unlink()
+    baseline = (about_project / "dependencies.json").read_bytes()
+    monkeypatch.setattr("sys.stdin", io.StringIO("Reuse the shared UI layout for the About page."))
+
+    def generate(root, prompt, schema, *, designer):
+        assert root == about_project
+        assert designer == "codex"
+        assert schema == DependencyGraph.model_json_schema()
+        assert "Reuse the shared UI layout" in prompt
+        assert '"name": "home"' in prompt
+        assert "GET /about" in prompt
+        assert "specs/features/about/spec.md" in prompt
+        return json.dumps(expected)
+
+    monkeypatch.setattr(runner, "generate_graph", generate)
+    status, out, _ = run_cli(
+        "design", "add-about", "--generate", "-", "--designer", "codex", "--json", cwd=about_project
+    )
+
+    assert status == errors.OK
+    assert json.loads(out)["graph"] == json.loads(draft.read_text()) == expected
+    assert (about_project / "dependencies.json").read_bytes() == baseline
+
+
+@pytest.mark.parametrize("invalid", [{"name": "about", "requires": []}, {"name": "about", "dependencies": ["unknown"]}])
+def test_generated_graph_cannot_bypass_validation(about_project, monkeypatch, invalid):
+    draft = about_project / "dependencies.draft.json"
+    original = draft.read_bytes()
+    data = json.loads(original)
+    data["features"][0] = invalid
+    monkeypatch.setattr(runner, "generate_graph", lambda *args, **kwargs: json.dumps(data))
+    brief = about_project / "brief.txt"
+    brief.write_text("Design the About page.")
+    status, out, _ = run_cli("design", "add-about", "--generate", "brief.txt", "--json", cwd=about_project)
+
+    assert status == errors.CHECK_FAILED
+    assert json.loads(out)["errors"][0] == "structured graph output: invalid module graph"
+    assert draft.read_bytes() == original

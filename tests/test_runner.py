@@ -1,9 +1,13 @@
+import json
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from bare.errors import UsageError
-from bare.runner import PRESETS, CommandRunner, Task, configured
+from bare.errors import ToolError, UsageError
+from bare.graph import DependencyGraph
+from bare.runner import PRESETS, CommandRunner, Task, configured, generate_graph
 from bare.workspace import outside_scope, task_database_url, write_scope
 
 AGENT = """
@@ -69,6 +73,46 @@ def test_invalid_runner_configuration(tmp_path, config):
 
 def test_presets_take_the_prompt_as_an_argument():
     assert all("{prompt}" in command for command in PRESETS.values())
+
+
+@pytest.mark.parametrize("designer", ["codex", "claude"])
+def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, designer):
+    (tmp_path / "pyproject.toml").write_text(f'[tool.bare]\nrunner = "copilot"\ndesigner = "{designer}"\n')
+    schema = DependencyGraph.model_json_schema()
+    graph = {"features": [], "capabilities": []}
+
+    def run(command, *, cwd, input, **kwargs):
+        assert command[0] == designer
+        assert cwd != tmp_path
+        assert input == "Graph design brief"
+        if designer == "codex":
+            schema_path = Path(command[command.index("--output-schema") + 1])
+            assert json.loads(schema_path.read_text()) == schema
+            result_path = Path(command[command.index("--output-last-message") + 1])
+            result_path.write_text(json.dumps(graph))
+            return subprocess.CompletedProcess(command, 0, stdout="agent progress", stderr="")
+        assert json.loads(command[command.index("--json-schema") + 1]) == schema
+        assert command[command.index("--output-format") + 1] == "json"
+        output = json.dumps({"result": "Agent chatter", "structured_output": graph, "is_error": False})
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert json.loads(generate_graph(tmp_path, "Graph design brief", schema)) == graph
+
+
+def test_graph_generation_reports_a_missing_structured_result(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "claude"\n')
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, '{"result":"declined"}', "")
+    )
+    with pytest.raises(ToolError, match="no structured graph"):
+        generate_graph(tmp_path, "Brief", DependencyGraph.model_json_schema())
+
+
+def test_graph_generation_reports_an_unsupported_designer(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\n')
+    with pytest.raises(UsageError, match="unavailable for 'copilot'"):
+        generate_graph(tmp_path, "Brief", DependencyGraph.model_json_schema())
 
 
 def test_write_scopes():
