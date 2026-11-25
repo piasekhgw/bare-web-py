@@ -1,89 +1,91 @@
-"""The module graph (openspec/architecture.json): parsing, validation and the
-execution plan of a change.
-
-    {
-      "version": 1,
-      "modules": {
-        "capabilities/ui": {"type": "capability", "responsibility": "...",
-                            "dependencies": [], "exports": ["layout"]},
-        "features/home": {"type": "feature", "responsibility": "...",
-                          "dependencies": ["capabilities/ui"],
-                          "entrypoints": [{"type": "route", "symbol": "router", "routes": ["GET /"]}]}
-      },
-      "packages": ["stripe>=12"]
-    }
-
-A feature's entrypoint symbol lives in the package of its type inside the feature:
-`routes/` for routes, `scheduled_jobs/` for scheduled jobs.
-
-`packages` (optional) lists third-party requirements a change needs;
-`bare implement` adds new ones centrally before the module tasks run.
-"""
+"""Architecture models, validation and module-level execution planning."""
 
 import json
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+from keyword import iskeyword
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import ValidationError as ModelValidationError
 
 from bare.errors import ValidationError
 
-VERSION = 1
-MODULE_ID = re.compile(r"\A(features|capabilities)/[a-z][a-z0-9_]*\Z")
-IDENTIFIER = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
-ROUTE = re.compile(r"\A(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WEBSOCKET) /\S*\Z")
-TYPES = {"features": "feature", "capabilities": "capability"}
-KEYS = {
-    "capability": {"type", "responsibility", "dependencies", "exports"},
-    "feature": {"type", "responsibility", "dependencies", "entrypoints"},
-}
-ENTRYPOINT_DIRECTORIES = {"route": "routes", "scheduled_job": "scheduled_jobs"}
-ENTRYPOINT_KEYS = {
-    "route": ({"type", "symbol", "routes"}, {"description"}),
-    "scheduled_job": ({"type", "symbol", "schedule"}, {"description"}),
-}
+
+def _python_name(value: str) -> str:
+    if iskeyword(value):
+        raise ValueError("a Python keyword cannot be used as a name")
+    return value
 
 
-@dataclass(frozen=True)
-class Entrypoint:
-    type: str
-    symbol: str
-    routes: tuple[str, ...] = ()
-    schedule: str | None = None
+ModuleName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$"), AfterValidator(_python_name)]
+Symbol = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$"), AfterValidator(_python_name)]
+NonBlank = Annotated[str, Field(pattern=r"\S")]
+RoutePath = Annotated[str, Field(pattern=r"^/\S*$")]
+HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class Dependency(_StrictModel):
+    capability: ModuleName
+    imports: Annotated[list[Symbol], Field(min_length=1)]
+
+    @property
+    def module_id(self) -> str:
+        return f"capabilities/{self.capability}"
+
+
+class _Route(_StrictModel):
+    type: Literal["route"]
+    path: RoutePath
+    symbol: Symbol = "router"
     description: str | None = None
 
     @property
-    def directory(self) -> str:
-        """The feature subpackage that defines the symbol: routes or scheduled_jobs."""
-        return ENTRYPOINT_DIRECTORIES[self.type]
-
-    def to_json(self) -> dict[str, Any]:
-        data: dict[str, Any] = {"type": self.type, "symbol": self.symbol}
-        if self.type == "route":
-            data["routes"] = list(self.routes)
-        else:
-            data["schedule"] = self.schedule
-        if self.description is not None:
-            data["description"] = self.description
-        return data
+    def directory(self) -> Literal["routes"]:
+        return "routes"
 
 
-@dataclass(frozen=True)
-class Module:
-    id: str
-    type: str
-    responsibility: str
-    dependencies: tuple[str, ...] = ()
-    exports: tuple[str, ...] = ()
-    entrypoints: tuple[Entrypoint, ...] = ()
+class HttpRoute(_Route):
+    protocol: Literal["http"]
+    method: HttpMethod
+
+
+class WebSocketRoute(_Route):
+    protocol: Literal["websocket"]
+
+
+class ScheduledJob(_StrictModel):
+    type: Literal["scheduled_job"]
+    symbol: Symbol
+    schedule: NonBlank
+    description: str | None = None
 
     @property
-    def name(self) -> str:
-        return self.id.split("/")[1]
+    def directory(self) -> Literal["scheduled_jobs"]:
+        return "scheduled_jobs"
+
+
+Route = Annotated[HttpRoute | WebSocketRoute, Field(discriminator="protocol")]
+Entrypoint = Annotated[Route | ScheduledJob, Field(discriminator="type")]
+
+
+class _Module(_StrictModel):
+    name: ModuleName
+    description: NonBlank
+    dependencies: list[Dependency]
+
+    @property
+    def id(self) -> str:
+        namespace = "capabilities" if isinstance(self, Capability) else "features"
+        return f"{namespace}/{self.name}"
 
     @property
     def package(self) -> str:
-        """The import path, e.g. app.capabilities.ui."""
         return "app." + self.id.replace("/", ".")
 
     @property
@@ -94,96 +96,161 @@ class Module:
     def tests_dir(self) -> str:
         return f"tests/{self.id}"
 
+    @property
+    def dependency_ids(self) -> tuple[str, ...]:
+        return tuple(dependency.module_id for dependency in self.dependencies)
+
     def to_json(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "type": self.type,
-            "responsibility": self.responsibility,
-            "dependencies": list(self.dependencies),
-        }
-        if self.type == "capability":
-            data["exports"] = list(self.exports)
-        else:
-            data["entrypoints"] = [entrypoint.to_json() for entrypoint in self.entrypoints]
-        return data
+        return self.model_dump(mode="json", exclude_defaults=True)
 
 
-@dataclass(frozen=True)
-class Graph:
-    modules: dict[str, Module] = field(default_factory=dict[str, Module])
-    packages: tuple[str, ...] = ()
+class Capability(_Module):
+    exports: Annotated[list[Symbol], Field(min_length=1)]
 
     @property
-    def capabilities(self) -> list[str]:
-        return sorted(id for id, module in self.modules.items() if module.type == "capability")
+    def type(self) -> Literal["capability"]:
+        return "capability"
+
+
+class Feature(_Module):
+    entrypoints: Annotated[list[Entrypoint], Field(min_length=1)]
 
     @property
-    def features(self) -> list[str]:
-        return sorted(id for id, module in self.modules.items() if module.type == "feature")
+    def type(self) -> Literal["feature"]:
+        return "feature"
+
+    def entrypoint_symbols(self, directory: str) -> list[str]:
+        return sorted({entry.symbol for entry in self.entrypoints if entry.directory == directory})
+
+
+Module = Capability | Feature
+
+
+class Architecture(_StrictModel):
+    capabilities: list[Capability]
+    features: list[Feature]
+    # Third-party requirements installed centrally before module tasks run.
+    packages: list[NonBlank] = Field(default_factory=list)
+
+    @property
+    def modules(self) -> dict[str, Module]:
+        return {module.id: module for module in [*self.capabilities, *self.features]}
+
+    def _sorter(self) -> TopologicalSorter[str]:
+        return TopologicalSorter({module.id: module.dependency_ids for module in [*self.capabilities, *self.features]})
+
+    @model_validator(mode="after")
+    def _validate_graph(self) -> Self:
+        problems: list[str] = []
+        problems += _duplicates("capability name", [node.name for node in self.capabilities])
+        problems += _duplicates("feature name", [node.name for node in self.features])
+        problems += _duplicates("package requirement", self.packages)
+        capabilities = {node.name: node for node in self.capabilities}
+        for module in [*self.capabilities, *self.features]:
+            problems += _duplicates(f"{module.id}: dependency", list(module.dependency_ids))
+            for dependency in module.dependencies:
+                id = dependency.module_id
+                problems += _duplicates(f"{module.id}: import from {id}", dependency.imports)
+                if id == module.id:
+                    problems.append(f"{module.id}: depends on itself")
+                elif (provider := capabilities.get(dependency.capability)) is None:
+                    problems.append(f"{module.id}: unknown dependency {id}")
+                else:
+                    for symbol in sorted(set(dependency.imports) - set(provider.exports)):
+                        problems.append(f"{module.id}: {symbol!r} is not a public export of {id}")
+            if isinstance(module, Capability):
+                problems += _duplicates(f"{module.id}: public export", module.exports)
+            else:
+                entrypoints = [_entrypoint_key(entrypoint) for entrypoint in module.entrypoints]
+                problems += _duplicates(f"{module.id}: entrypoint", entrypoints)
+                symbols = module.entrypoint_symbols("routes") + module.entrypoint_symbols("scheduled_jobs")
+                problems += _duplicates(f"{module.id}: entrypoint symbol", symbols)
+        if not problems:
+            try:
+                self._sorter().prepare()
+            except CycleError as error:
+                problems.append("dependency cycle: " + " -> ".join(error.args[1]))
+        if problems:
+            raise ValueError("\n".join(problems))
+        return self
 
     def levels(self) -> dict[str, int]:
-        """Per module: 0 without dependencies, otherwise one above the highest dependency level."""
-        found: dict[str, int] = {}
-
-        def level(id: str) -> int:
-            if id not in found:
-                dependencies = self.modules[id].dependencies
-                found[id] = 1 + max(level(dependency) for dependency in dependencies) if dependencies else 0
-            return found[id]
-
-        for id in self.modules:
-            level(id)
-        return found
+        """Each module is one level above its highest dependency, or zero without dependencies."""
+        modules = self.modules
+        levels: dict[str, int] = {}
+        for id in self._sorter().static_order():
+            levels[id] = 1 + max((levels[dep] for dep in modules[id].dependency_ids), default=-1)
+        return levels
 
     def capability_levels(self) -> list[list[str]]:
         levels: list[list[str]] = []
         by_id = self.levels()
-        for id in self.capabilities:
+        for id in sorted(node.id for node in self.capabilities):
             levels.extend([] for _ in range(by_id[id] + 1 - len(levels)))
             levels[by_id[id]].append(id)
         return levels
 
     def dependents(self, ids: set[str]) -> set[str]:
-        """Every module that depends on one of `ids`, directly or transitively."""
-        found: set[str] = set()
-        frontier = set(ids)
-        while frontier:
-            frontier = {
-                id for id, module in self.modules.items() if frontier & set(module.dependencies) and id not in found
-            }
-            found |= frontier
+        """Every module that depends on one of ids, directly or transitively."""
+        found = set(ids)
+        modules = self.modules
+        for id in self._sorter().static_order():
+            if found.intersection(modules[id].dependency_ids):
+                found.add(id)
         return found - ids
 
     def to_json(self) -> dict[str, Any]:
-        data: dict[str, Any] = {
-            "version": VERSION,
-            "modules": {id: self.modules[id].to_json() for id in sorted(self.modules)},
-        }
-        if self.packages:
-            data["packages"] = list(self.packages)
-        return data
+        return self.model_dump(mode="json", exclude_defaults=True)
 
     def dumps(self) -> str:
         return json.dumps(self.to_json(), indent=2, ensure_ascii=False) + "\n"
 
 
-def load(path: Path) -> Graph:
+def _entrypoint_key(entrypoint: Entrypoint) -> str:
+    if isinstance(entrypoint, HttpRoute):
+        return f"{entrypoint.method} {entrypoint.path}"
+    if isinstance(entrypoint, WebSocketRoute):
+        return f"WEBSOCKET {entrypoint.path}"
+    return f"scheduled job {entrypoint.symbol}"
+
+
+def _duplicates(label: str, values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    repeated: set[str] = set()
+    for value in values:
+        if value in seen:
+            repeated.add(value)
+        seen.add(value)
+    return [f"duplicate {label} {value!r}" for value in sorted(repeated)]
+
+
+def load(path: Path) -> Architecture:
     if not path.is_file():
         raise ValidationError(f"{path}: missing module graph")
-    return parse(path.read_text(), source=str(path))
+    try:
+        return parse(path.read_text(encoding="utf-8"), source=str(path))
+    except (OSError, UnicodeError) as error:
+        raise ValidationError(f"{path}: cannot read module graph: {error}") from None
 
 
-def parse(text: str, *, source: str = "architecture.json") -> Graph:
+def parse(text: str, *, source: str = "architecture.json") -> Architecture:
     try:
         data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
     except ValueError as error:
         raise ValidationError(f"{source}: invalid JSON: {error}") from None
-    errors: list[str] = []
-    graph = _graph(data, errors)
-    if not errors:
-        errors += _cycles(graph)
-    if errors:
-        raise ValidationError(f"{source}: invalid module graph", details=errors)
-    return graph
+    try:
+        return Architecture.model_validate(data)
+    except ModelValidationError as error:
+        details = []
+        for issue in error.errors():
+            if issue["loc"]:
+                location = ".".join(str(part) for part in issue["loc"])
+                details.append(f"{location}: {issue['msg']}")
+            elif issue["type"] == "value_error":
+                details.extend(str(issue["ctx"]["error"]).splitlines())
+            else:
+                details.append(issue["msg"])
+        raise ValidationError(f"{source}: invalid module graph", details=details) from None
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -193,147 +260,6 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             raise ValueError(f"duplicate key {key!r}")
         data[key] = value
     return data
-
-
-def _graph(data: Any, errors: list[str]) -> Graph:
-    if not isinstance(data, dict):
-        errors.append("the graph must be a JSON object")
-        return Graph()
-    _keys("graph", data, required={"version", "modules"}, optional={"packages"}, errors=errors)
-    if data.get("version") != VERSION:
-        errors.append(f"version must be {VERSION}")
-    raw_modules = data.get("modules")
-    if not isinstance(raw_modules, dict):
-        errors.append("modules must be an object of module IDs")
-        raw_modules = {}
-    packages = data.get("packages", [])
-    if not _strings(packages) or len(set(packages)) != len(packages):
-        errors.append("packages must be a list of unique requirement strings")
-        packages = []
-    modules = {id: module for id, raw in raw_modules.items() if (module := _module(id, raw, errors)) is not None}
-    for module in modules.values():
-        for dependency in module.dependencies:
-            if dependency == module.id:
-                errors.append(f"{module.id}: depends on itself")
-            elif dependency not in raw_modules:
-                errors.append(f"{module.id}: unknown dependency {dependency}")
-            elif not dependency.startswith("capabilities/"):
-                errors.append(f"{module.id}: may not depend on the feature {dependency} (only on capabilities)")
-    return Graph(modules=modules, packages=tuple(packages))
-
-
-def _module(id: Any, raw: Any, errors: list[str]) -> Module | None:
-    if not MODULE_ID.match(id):
-        errors.append(f"{id}: module IDs are features/<name> or capabilities/<name> (lowercase, digits, _)")
-        return None
-    if not isinstance(raw, dict):
-        errors.append(f"{id}: must be an object")
-        return None
-    type = TYPES[id.split("/")[0]]
-    if raw.get("type") != type:
-        errors.append(f"{id}: type must be {type!r} (from its ID)")
-    _keys(id, raw, required=KEYS[type], optional=set(), errors=errors)
-    responsibility = raw.get("responsibility")
-    if not isinstance(responsibility, str) or not responsibility.strip():
-        errors.append(f"{id}: responsibility must be a non-empty string")
-        responsibility = ""
-    dependencies = raw.get("dependencies", [])
-    if not _strings(dependencies) or len(set(dependencies)) != len(dependencies):
-        errors.append(f"{id}: dependencies must be a list of unique module IDs")
-        dependencies = []
-    exports: list[str] = []
-    entrypoints: list[Entrypoint] = []
-    if type == "capability":
-        exports = raw.get("exports", [])
-        if not _strings(exports) or not exports or len(set(exports)) != len(exports):
-            errors.append(f"{id}: exports must be a non-empty list of unique names")
-            exports = []
-        for name in exports:
-            if not IDENTIFIER.match(name):
-                errors.append(f"{id}: export {name!r} is not a Python identifier")
-    else:
-        raw_entrypoints = raw.get("entrypoints", [])
-        if not isinstance(raw_entrypoints, list) or not raw_entrypoints:
-            errors.append(f"{id}: a feature needs at least one entrypoint")
-            raw_entrypoints = []
-        entrypoints = [
-            entrypoint
-            for index, item in enumerate(raw_entrypoints)
-            if (entrypoint := _entrypoint(f"{id}: entrypoints[{index}]", item, errors)) is not None
-        ]
-        symbols = [entrypoint.symbol for entrypoint in entrypoints]
-        if len(set(symbols)) != len(symbols):
-            errors.append(f"{id}: entrypoint symbols must be unique")
-    return Module(
-        id=id,
-        type=type,
-        responsibility=responsibility,
-        dependencies=tuple(dependencies),
-        exports=tuple(exports),
-        entrypoints=tuple(entrypoints),
-    )
-
-
-def _entrypoint(where: str, raw: Any, errors: list[str]) -> Entrypoint | None:
-    if not isinstance(raw, dict) or raw.get("type") not in ENTRYPOINT_KEYS:
-        errors.append(f"{where}: must be an object with type 'route' or 'scheduled_job'")
-        return None
-    type = raw["type"]
-    required, optional = ENTRYPOINT_KEYS[type]
-    _keys(where, raw, required=required, optional=optional, errors=errors)
-    symbol = raw.get("symbol")
-    if not isinstance(symbol, str) or not IDENTIFIER.match(symbol):
-        errors.append(f"{where}: symbol must be a Python identifier exported by the feature")
-        return None
-    description = raw.get("description")
-    if description is not None and not isinstance(description, str):
-        errors.append(f"{where}: description must be a string")
-        description = None
-    if type == "route":
-        routes = raw.get("routes", [])
-        if not _strings(routes) or not routes:
-            errors.append(f"{where}: routes must be a non-empty list like ['GET /items/{{id}}']")
-            routes = []
-        for route in routes:
-            if not ROUTE.match(route):
-                errors.append(f"{where}: route {route!r} must be '<METHOD> /<path>'")
-        return Entrypoint(type=type, symbol=symbol, routes=tuple(routes), description=description)
-    schedule = raw.get("schedule")
-    if not isinstance(schedule, str) or not schedule.strip():
-        errors.append(f"{where}: schedule must be a non-empty string (e.g. a cron expression)")
-        schedule = None
-    return Entrypoint(type=type, symbol=symbol, schedule=schedule, description=description)
-
-
-def _keys(where: str, raw: dict[str, Any], *, required: set[str], optional: set[str], errors: list[str]) -> None:
-    for key in sorted(required - raw.keys()):
-        errors.append(f"{where}: missing key {key!r}")
-    for key in sorted(raw.keys() - required - optional):
-        errors.append(f"{where}: unknown key {key!r}")
-
-
-def _strings(value: Any) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)  # pyright: ignore[reportUnknownVariableType]
-
-
-def _cycles(graph: Graph) -> list[str]:
-    errors: list[str] = []
-    state: dict[str, str] = {}
-
-    def visit(id: str, path: list[str]) -> None:
-        state[id] = "visiting"
-        for dependency in graph.modules[id].dependencies:
-            if state.get(dependency) == "visiting":
-                cycle = path[path.index(dependency) :] + [dependency]
-                errors.append("dependency cycle: " + " -> ".join(cycle))
-            elif dependency not in state:
-                visit(dependency, [*path, dependency])
-        state[id] = "done"
-
-    for id in sorted(graph.modules):
-        if id not in state:
-            visit(id, [id])
-    return errors
 
 
 @dataclass(frozen=True)
@@ -363,14 +289,13 @@ class Plan:
         }
 
 
-def plan(current: Graph, target: Graph, spec_modules: set[str]) -> Plan:
+def plan(current: Architecture, target: Architecture, spec_modules: set[str]) -> Plan:
     """spec_modules: the modules with delta specs in the change."""
-    added = sorted(target.modules.keys() - current.modules.keys())
-    removed = sorted(current.modules.keys() - target.modules.keys())
-    changed = sorted(
-        id for id in target.modules.keys() & current.modules.keys() if target.modules[id] != current.modules[id]
-    )
-    affected = (set(added) | set(changed) | spec_modules) & target.modules.keys()
+    before, after = current.modules, target.modules
+    added = sorted(after.keys() - before.keys())
+    removed = sorted(before.keys() - after.keys())
+    changed = sorted(id for id in after.keys() & before.keys() if after[id] != before[id])
+    affected = (set(added) | set(changed) | spec_modules) & after.keys()
     levels = [[id for id in level if id in affected] for level in target.capability_levels()]
     return Plan(
         added=added,
@@ -378,7 +303,7 @@ def plan(current: Graph, target: Graph, spec_modules: set[str]) -> Plan:
         removed=removed,
         affected=sorted(affected),
         levels=levels,
-        features=[id for id in target.features if id in affected],
+        features=sorted(node.id for node in target.features if node.id in affected),
         recheck=sorted(target.dependents(affected)),
         packages=[package for package in target.packages if package not in current.packages],
     )

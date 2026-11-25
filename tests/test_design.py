@@ -22,7 +22,7 @@ def test_valid_change_and_its_plan(about_project):
     result = validate(about_project)
 
     assert result.plan.added == ["capabilities/greeting", "features/about"]
-    assert result.plan.levels == [[], ["capabilities/greeting"]]
+    assert result.plan.levels == [["capabilities/greeting"]]
     assert result.plan.features == ["features/about"]
     assert result.plan.recheck == []
     assert result.specs["features/about"].scenarios() == {("About page", "Greeting")}
@@ -33,7 +33,11 @@ def test_context_lists_the_modules(about_project):
     context = design.context(Project(about_project))
 
     assert context["changes"] == ["add-about"]
-    assert context["modules"]["features/home"]["dependencies"] == ["capabilities/ui"]
+    (home,) = context["architecture"]["features"]
+    assert home["name"] == "home"
+    assert home["dependencies"] == [
+        {"capability": "ui", "imports": ["APP_NAME", "badge", "button", "card", "input_field", "layout", "modal"]}
+    ]
 
 
 def test_unknown_change(project):
@@ -71,7 +75,7 @@ def test_delta_specs_must_name_modules(project):
 def test_removed_modules_must_remove_their_requirements(project):
     change = add_change(project, commit=False)
     graph = json.loads((change / "architecture.json").read_text())
-    del graph["modules"]["features/home"]
+    graph["features"] = [feature for feature in graph["features"] if feature["name"] != "home"]
     (change / "architecture.json").write_text(json.dumps(graph))
 
     assert errors(project) == ["features/home: a removed module's delta specs must remove all its requirements"]
@@ -84,6 +88,6 @@ def test_removed_modules_must_remove_their_requirements(project):
 
 def test_invalid_target_graph(project):
     change = add_change(project, commit=False)
-    (change / "architecture.json").write_text('{"version": 1, "modules": {"features/x": {}}}')
+    (change / "architecture.json").write_text('{"capabilities": [], "features": [{"name": "x"}]}')
 
-    assert any("features/x: type must be 'feature'" in error for error in errors(project))
+    assert any("features.0.entrypoints: Field required" in error for error in errors(project))

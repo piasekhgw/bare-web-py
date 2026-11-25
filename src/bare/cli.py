@@ -12,13 +12,14 @@ import sys
 from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, TextIO
 
 from bare import checker, errors, initializer, runner
 from bare import design as designs
 from bare import graph as graphs
 from bare.approval import Approvals
-from bare.errors import BareError, UsageError
+from bare.errors import BareError, UsageError, ValidationError
 from bare.openspec import OpenSpec
 from bare.project import find_project
 from bare.scheduler import Implementation
@@ -98,13 +99,49 @@ class CLI:
         return data, errors.OK
 
     def _design(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        if args.schema:
+            if args.change_id is not None:
+                raise UsageError("--schema does not take a change ID")
+            schema = graphs.Architecture.model_json_schema()
+            if not self.json:
+                self._puts(json.dumps(schema, indent=2))
+            return {"schema": schema}, errors.OK
+        if args.architecture is not None and args.change_id is None:
+            raise UsageError("--architecture requires a change ID")
         project = find_project(self.cwd)
         context = designs.context(project)
         if args.change_id is None:
             if not self.json:
                 self._puts(json.dumps(context, indent=2))
             return {"context": context}, errors.OK
-        design = designs.validate(project, self.openspec_factory(project.root), args.change_id)
+        target = None
+        if args.architecture is not None:
+            project.require_change(args.change_id)
+            source = args.architecture
+            try:
+                submitted = sys.stdin.read() if source == "-" else (self.cwd / source).read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as error:
+                raise ValidationError(f"cannot read architecture from {source}: {error}") from None
+            target = graphs.parse(submitted, source="stdin" if source == "-" else source)
+        design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
+        if target is not None:
+            path = project.change_graph_path(args.change_id)
+            expected_dir = project.root.resolve() / path.parent.relative_to(project.root)
+            if path.parent.resolve() != expected_dir:
+                raise ValidationError(f"cannot write {path}: change directory must not be redirected")
+            serialized = design.target.dumps().encode("utf-8")
+            try:
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != serialized:
+                    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+                        temporary_path = Path(temporary.name)
+                        try:
+                            temporary.write(serialized)
+                            temporary.close()
+                            temporary_path.replace(path)
+                        finally:
+                            temporary_path.unlink(missing_ok=True)
+            except OSError as error:
+                raise ValidationError(f"cannot write {path}: {error}") from None
         approval = self.approvals_factory(project).status(args.change_id)
         plan = design.plan.to_json()
         if not self.json:
@@ -220,6 +257,9 @@ def _parser() -> argparse.ArgumentParser:
 
     design = command("design", "design context; with a change id: validate the change and print its plan")
     design.add_argument("change_id", nargs="?")
+    design_input = design.add_mutually_exclusive_group()
+    design_input.add_argument("--schema", action="store_true", help="print the architecture JSON Schema")
+    design_input.add_argument("--architecture", metavar="FILE", help="submit a target architecture (use - for stdin)")
 
     approve = command("approve", "a human approves a validated change (interactive terminal only)")
     approve.add_argument("change_id")

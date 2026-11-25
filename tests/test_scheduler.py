@@ -6,6 +6,7 @@ from conftest import ABOUT, FakeOpenSpec, approve
 from bare.approval import Approvals
 from bare.errors import ApprovalError, ImplementationError
 from bare.git import Git
+from bare.graph import load
 from bare.project import Project
 from bare.runner import FakeRunner, Runners
 from bare.scheduler import Implementation
@@ -90,7 +91,7 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     assert (
         "from app.features.about.routes import router as about_router" in (root / "app" / "entrypoints.py").read_text()
     )
-    assert '"features/about"' in (root / "openspec" / "architecture.json").read_text()
+    assert "features/about" in load(root / "openspec" / "architecture.json").modules
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()
     git = Git(root)

@@ -5,25 +5,24 @@ description: Design a bare-py application change, including its complete depende
 
 # Design
 
-Read the application's `AGENTS.md`, existing OpenSpec specs, committed `openspec/architecture.json`, relevant code and user requirements. Follow the application architecture rules. Do not edit application code or tests during design.
+Run `bare design --schema` to get the architecture JSON Schema and `bare design --json` to get the current architecture and project context. Read the application's `AGENTS.md`, existing OpenSpec specs, relevant code and user requirements. Follow the application architecture rules. Do not edit application code or tests during design.
 
 ## Design the graph
 
-Design the complete target DAG, including unchanged, added, modified and removed modules as appropriate (removed modules are absent from the target). Each node declares its responsibility, type, direct dependencies and contract: entrypoints for features, public exports for capabilities.
+Design the complete target graph with all retained and added modules. Omit removed modules. Each node represents one feature or capability. Each dependency names a capability and lists the public symbols the client module needs. Describe class methods and ORM fields in OpenSpec. The CLI derives module dependencies from these declarations, so a cycle between modules is invalid even when the individual calls are acyclic.
 
-Optimize these objectives jointly, subject to correctness and the hard architecture rules:
+Optimize these objectives together, subject to correctness and the application architecture rules:
 
-- Maximize feature independence; minimize dependencies on capabilities and keep feature-specific logic local.
-- Minimize the number of capabilities and inter-module dependencies. Reuse existing capabilities when their responsibilities remain coherent.
-- Preserve cohesion and narrow public contracts. Avoid catch-all capabilities, unnecessary abstractions and premature code sharing.
-
-Do not impose fixed architectural layers or invent dependencies to share code unnecessarily. The LLM chooses boundaries, contracts and dependencies; the CLI validates the graph and computes levels and execution order.
+- Maximize feature independence and keep feature-specific logic local.
+- Minimize the number of capabilities and inter-module dependencies.
+- Minimize the number of exports and the number of imported symbols per dependency.
+- Keep responsibilities cohesive and avoid oversized capabilities, premature sharing and unnecessary abstractions.
 
 ## Prepare the change
 
-1. Propose the smallest coherent change that satisfies the requirements and graph objectives.
-2. Prepare native OpenSpec change artifacts, including delta specs at the matching module paths and technical rationale in `design.md`. Define public contracts and acceptance scenarios according to the application rules; update the complete target `openspec/changes/<change-id>/architecture.json`.
-3. Run `bare design <change-id> --json` to validate the change and obtain the computed execution plan. Resolve errors in the design, not by bypassing checks.
-4. Present the graph diff, public contract changes, requirements and computed execution levels to the developer. Request human approval of the entire change set through the CLI's approval mechanism: the developer commits the change and runs `bare approve <change-id>` in an interactive terminal.
+1. Prepare native OpenSpec artifacts, including delta specs at the matching module paths and technical rationale in `design.md`. Define public contracts and acceptance scenarios according to the application rules.
+2. Generate the complete target as JSON conforming to the CLI schema. Submit it with `bare design <change-id> --architecture <file> --json`. Use `--architecture -` to read JSON from stdin. The CLI validates the change, writes `openspec/changes/<change-id>/architecture.json`, and returns the execution plan.
+3. Correct validation errors and resubmit. Once validation succeeds, present the graph diff, contract changes, requirements and computed execution levels to the developer.
+4. Ask the developer to commit the change and run `bare approve <change-id>` in an interactive terminal.
 
 Stop before implementation. Do not approve on behalf of the developer. If the design changes, obtain new approval before implementation.

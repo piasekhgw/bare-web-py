@@ -7,8 +7,8 @@
   package of its type (routes/ for routes, scheduled_jobs/ for scheduled jobs).
 - Inside app/<id>/ a module imports its own package freely and another module
   only as `from app.<dep> import <export>` or as the package
-  (`from app.capabilities import ui`, then `ui.<export>`), and only declared
-  direct dependencies. No bootstrap imports (app.main, app.config, ...).
+  (`from app.capabilities import ui`, then `ui.<export>`). The symbols used
+  across its source files must match its declarations. No bootstrap imports.
 - Tests in tests/<id>/ import their own module freely and other modules'
   public exports only.
 - Only capabilities/database declares ORM models (__tablename__) and migrations.
@@ -19,11 +19,12 @@
 """
 
 import ast
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from bare.graph import Graph, Module
+from bare.graph import Architecture, Capability, Feature, Module
 from bare.specs import Spec
 
 DATABASE = "capabilities/database"
@@ -40,17 +41,17 @@ from fastapi import APIRouter
 '''
 
 
-def entrypoints_source(graph: Graph) -> str:
+def entrypoints_source(features: Iterable[Feature]) -> str:
     """The content of app/entrypoints.py for the graph's feature entrypoints."""
     imports: list[str] = []
     routers: list[str] = []
     jobs: list[str] = []
-    for id in graph.features:
-        module = graph.modules[id]
-        for entrypoint in sorted(module.entrypoints, key=lambda entrypoint: entrypoint.symbol):
-            alias = f"{module.name}_{entrypoint.symbol}"
-            imports.append(f"from {module.package}.{entrypoint.directory} import {entrypoint.symbol} as {alias}")
-            (routers if entrypoint.type == "route" else jobs).append(alias)
+    for module in sorted(features, key=lambda feature: feature.name):
+        registrations = {(entry.symbol, entry.directory) for entry in module.entrypoints}
+        for symbol, directory in sorted(registrations):
+            alias = f"{module.name}_{symbol}"
+            imports.append(f"from {module.package}.{directory} import {symbol} as {alias}")
+            (routers if directory == "routes" else jobs).append(alias)
     parts = [ENTRYPOINTS_HEADER]
     if imports:
         parts.append("\n" + "\n".join(imports) + "\n")
@@ -75,19 +76,20 @@ class Report:
 
 def check(
     root: Path,
-    graph: Graph,
+    graph: Architecture,
     *,
     specs: dict[str, Spec] | None = None,
     modules: set[str] | None = None,
 ) -> list[str]:
     """Problems found; `modules` limits the check to those modules (None: the whole project)."""
     report = Report()
-    selected = sorted(modules if modules is not None else graph.modules)
+    nodes = graph.modules
+    selected = sorted(modules if modules is not None else nodes)
     if modules is None:
         _check_directories(root, graph, report)
         _check_entrypoints_file(root, graph, report)
     for id in selected:
-        module = graph.modules[id]
+        module = nodes[id]
         if not (root / module.code_dir / "__init__.py").is_file():
             report.add(module.code_dir, None, "missing package (__init__.py)")
             continue
@@ -100,7 +102,7 @@ def check(
     return report.problems
 
 
-def _check_directories(root: Path, graph: Graph, report: Report) -> None:
+def _check_directories(root: Path, graph: Architecture, report: Report) -> None:
     for base in ("app", "tests"):
         for kind in KINDS:
             directory = root / base / kind
@@ -116,9 +118,9 @@ def _check_directories(root: Path, graph: Graph, report: Report) -> None:
             report.add(path.relative_to(root).as_posix(), None, f"only {DATABASE} owns migrations")
 
 
-def _check_entrypoints_file(root: Path, graph: Graph, report: Report) -> None:
+def _check_entrypoints_file(root: Path, graph: Architecture, report: Report) -> None:
     path = root / "app" / "entrypoints.py"
-    if not path.is_file() or path.read_text() != entrypoints_source(graph):
+    if not path.is_file() or path.read_text() != entrypoints_source(graph.features):
         report.add(
             "app/entrypoints.py", None, "does not match the graph's feature entrypoints (bare implement registers them)"
         )
@@ -139,14 +141,14 @@ def _public_names(path: Path) -> tuple[set[str], list[str] | None]:
                 for target in targets:
                     if isinstance(target, ast.Name):
                         names.add(target.id)
-                        if target.id == "__all__" and isinstance(node.value, ast.List | ast.Tuple):
-                            all_names = [
-                                element.value
-                                for element in node.value.elts
-                                if isinstance(element, ast.Constant) and isinstance(element.value, str)
-                            ]
+                        if target.id == "__all__":
+                            all_names = _literal_exports(node.value)
             case ast.AnnAssign(target=ast.Name(id=name)):
                 names.add(name)
+                if name == "__all__" and node.value is not None:
+                    all_names = _literal_exports(node.value)
+            case ast.AugAssign(target=ast.Name(id="__all__")):
+                all_names = None
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 for alias in aliases:
                     names.add(alias.asname or alias.name.split(".")[0])
@@ -155,18 +157,29 @@ def _public_names(path: Path) -> tuple[set[str], list[str] | None]:
     return names, all_names
 
 
+def _literal_exports(value: ast.expr) -> list[str] | None:
+    if not isinstance(value, ast.List | ast.Tuple):
+        return None
+    names: list[str] = []
+    for element in value.elts:
+        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+            return None
+        names.append(element.value)
+    return names
+
+
 def _declared(module: Module) -> list[str]:
-    if module.type == "capability":
-        return list(module.exports)
-    return [entrypoint.symbol for entrypoint in module.entrypoints]
+    if isinstance(module, Capability):
+        return module.exports
+    return sorted({entrypoint.symbol for entrypoint in module.entrypoints})
 
 
 def _check_public_names(root: Path, module: Module, report: Report) -> None:
-    if module.type == "capability":
-        _check_exports(root, f"{module.code_dir}/__init__.py", list(module.exports), "export", report)
+    if isinstance(module, Capability):
+        _check_exports(root, f"{module.code_dir}/__init__.py", module.exports, "export", report)
         return
     for directory in sorted({entrypoint.directory for entrypoint in module.entrypoints}):
-        symbols = [entrypoint.symbol for entrypoint in module.entrypoints if entrypoint.directory == directory]
+        symbols = module.entrypoint_symbols(directory)
         path = f"{module.code_dir}/{directory}/__init__.py"
         if not (root / path).is_file():
             report.add(f"{module.code_dir}/{directory}", None, f"missing package ({directory}/__init__.py)")
@@ -229,12 +242,13 @@ def _resolve(node: ast.ImportFrom, dotted: str, is_package: bool) -> str:
 def _check_imports(
     root: Path,
     path: Path,
-    graph: Graph,
+    modules: Mapping[str, Module],
     owner: Module,
-    allowed: set[str],
+    allowed: Mapping[str, set[str]],
     report: Report,
     *,
     what: str,
+    used: set[tuple[str, str]] | None = None,
 ) -> None:
     relative = path.relative_to(root).as_posix()
     try:
@@ -246,10 +260,7 @@ def _check_imports(
     is_package = path.name == "__init__.py"
     if is_package:
         dotted = dotted.removesuffix(".__init__")
-    aliases: dict[str, str] = {}
-
-    def exports(id: str) -> list[str]:
-        return _declared(graph.modules[id])
+    aliases: dict[str, tuple[str, int]] = {}
 
     def forbidden(line: int, target: str, reason: str) -> None:
         report.add(relative, line, f"{what} may not import {target}: {reason}")
@@ -257,7 +268,7 @@ def _check_imports(
     def use(line: int, id: str, target: str, alias: str | None) -> None:
         if id == owner.id:
             return
-        if id not in graph.modules:
+        if id not in modules:
             forbidden(line, target, f"no module {id} in the graph")
         elif id not in allowed:
             forbidden(line, target, f"{id} is not a declared dependency of {owner.id}")
@@ -265,8 +276,19 @@ def _check_imports(
             forbidden(
                 line, target, f"import the package as a name (from app.{id.split('/')[0]} import ...) or its exports"
             )
+        elif alias in aliases and aliases[alias][0] != id:
+            forbidden(line, target, f"package alias {alias!r} is already used for {aliases[alias][0]}")
         else:
-            aliases[alias] = id
+            aliases[alias] = (id, line)
+
+    def use_symbol(line: int, id: str, target: str, symbol: str) -> None:
+        if symbol not in allowed[id]:
+            if symbol in _declared(modules[id]):
+                forbidden(line, target, f"{symbol!r} is not a declared import from {id}")
+            else:
+                forbidden(line, target, f"not a public export of {id}")
+        elif used is not None:
+            used.add((id, symbol))
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -298,7 +320,7 @@ def _check_imports(
                 forbidden(node.lineno, target, "modules never import bootstrap code")
             elif id == owner.id:
                 continue
-            elif id not in graph.modules:
+            elif id not in modules:
                 forbidden(node.lineno, target, f"no module {id} in the graph")
             elif id not in allowed:
                 forbidden(node.lineno, target, f"{id} is not a declared dependency of {owner.id}")
@@ -306,23 +328,41 @@ def _check_imports(
                 forbidden(node.lineno, target, f"private submodule; import public exports from {_package(id)}")
             else:
                 for name in node.names:
-                    if name.name not in exports(id):
-                        forbidden(node.lineno, f"{target}.{name.name}", f"not a public export of {id}")
+                    use_symbol(node.lineno, id, f"{target}.{name.name}", name.name)
+    attribute_receivers: set[ast.Name] = set()
+    referenced_aliases: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
-            id = aliases[node.value.id]
-            if node.attr not in exports(id):
-                report.add(relative, node.lineno, f"{node.value.id}.{node.attr} is not a public export of {id}")
+            attribute_receivers.add(node.value)
+            if isinstance(node.ctx, ast.Load):
+                referenced_aliases.add(node.value.id)
+                id, _ = aliases[node.value.id]
+                use_symbol(node.lineno, id, f"{node.value.id}.{node.attr}", node.attr)
+    if used is not None and aliases:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and node.id in aliases
+                and node not in attribute_receivers
+            ):
+                forbidden(node.lineno, node.id, "access public symbols directly on the capability package")
+        for alias in sorted(aliases.keys() - referenced_aliases):
+            id, line = aliases[alias]
+            forbidden(line, _package(id), f"package alias {alias!r} must access at least one public symbol")
 
 
-def _check_code(root: Path, graph: Graph, module: Module, report: Report) -> None:
+def _check_code(root: Path, graph: Architecture, module: Module, report: Report) -> None:
+    modules = graph.modules
+    allowed = {dependency.module_id: set(dependency.imports) for dependency in module.dependencies}
+    used: set[tuple[str, str]] = set()
     for path in _python_files(root / module.code_dir):
-        relative = path.relative_to(root)
-        if module.id == DATABASE and "migrations" in relative.parts:
-            continue
-        _check_imports(root, path, graph, module, set(module.dependencies), report, what=module.id)
+        _check_imports(root, path, modules, module, allowed, report, what=module.id, used=used)
         if module.id != DATABASE:
             _check_models(root, path, report)
+    declared = {(id, symbol) for id, symbols in allowed.items() for symbol in symbols}
+    for id, symbol in sorted(declared - used):
+        report.add(module.code_dir, None, f"declared import {symbol!r} from {id} is missing from source")
 
 
 def _check_models(root: Path, path: Path, report: Report) -> None:
@@ -344,13 +384,14 @@ def _check_models(root: Path, path: Path, report: Report) -> None:
                     )
 
 
-def _check_tests(root: Path, graph: Graph, module: Module, report: Report) -> None:
+def _check_tests(root: Path, graph: Architecture, module: Module, report: Report) -> None:
     directory = root / module.tests_dir
     if not directory.is_dir():
         return
-    others = set(graph.modules) - {module.id}
+    modules = graph.modules
+    allowed = {id: set(_declared(node)) for id, node in modules.items() if id != module.id}
     for path in _python_files(directory):
-        _check_imports(root, path, graph, module, others, report, what=f"tests of {module.id}")
+        _check_imports(root, path, modules, module, allowed, report, what=f"tests of {module.id}")
 
 
 def spec_markers(path: Path) -> list[tuple[int, str, tuple[str, str] | None]]:

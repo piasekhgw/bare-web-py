@@ -11,7 +11,8 @@
 ## CLI and integration
 
 - `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec and install skills for the selected coding agents.
-- `bare design <change-id>`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan.
+- `bare design --schema`: output the JSON Schema generated from the strict Pydantic architecture models.
+- `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan. Use `--architecture <file>` to submit target JSON for validation and CLI serialization.
 - `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization.
 - `bare check [module]`: rerun deterministic checks independently.
 
@@ -25,7 +26,7 @@ Use native OpenSpec Markdown, delta specs, validation and archive. Pin a version
 
 ## Implementation workflow
 
-Validate the complete target DAG against the application rules: unique module IDs, references, edge types, cycles, responsibilities, exports and entrypoints. Check actual symbols and dependencies during implementation. Derive affected modules and execution levels from approved changes; reuse unchanged verified modules and recheck affected transitive dependents. No fixed architectural layers.
+Validate the complete target graph against the application rules. Derive the module DAG and topological levels from public symbol dependencies with `graphlib`. Check actual cross-module imports and exports during implementation. Derive affected modules and execution levels from approved changes; reuse unchanged verified modules and recheck affected transitive dependents. No fixed architectural layers.
 
 Approval is the only manual gate, not a third phase. Hash the approved specs, design, target graph/contracts and baseline revision/input snapshot. Require actual human authorization outside agent write permissions; material changes invalidate approval, task progress metadata does not. Verify approval and baseline before implementation and protect approved inputs throughout.
 

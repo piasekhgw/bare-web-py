@@ -7,7 +7,7 @@ from typing import Any
 from bare import graph as graphs
 from bare import specs as spec_tools
 from bare.errors import ValidationError
-from bare.graph import Graph, Plan
+from bare.graph import Architecture, Plan
 from bare.openspec import OpenSpec
 from bare.project import Project
 from bare.specs import Delta, Spec
@@ -16,8 +16,8 @@ from bare.specs import Delta, Spec
 @dataclass(frozen=True)
 class Design:
     change_id: str
-    current: Graph
-    target: Graph
+    current: Architecture
+    target: Architecture
     deltas: list[Delta]
     specs: dict[str, Spec]
     plan: Plan
@@ -36,28 +36,20 @@ def context(project: Project) -> dict[str, Any]:
     except ValidationError as error:
         data["graph_errors"] = [str(error), *error.details]
     else:
-        data["modules"] = {
-            id: {
-                "type": module.type,
-                "responsibility": module.responsibility,
-                "dependencies": list(module.dependencies),
-                "spec": f"openspec/specs/{id}/spec.md",
-            }
-            for id, module in sorted(current.modules.items())
-        }
+        data["architecture"] = current.to_json()
     return data
 
 
-def validate(project: Project, openspec: OpenSpec, change_id: str) -> Design:
+def validate(project: Project, openspec: OpenSpec, change_id: str, *, target: Architecture | None = None) -> Design:
     """The validated design; raises ValidationError listing every problem found."""
     project.require_change(change_id)
     current = graphs.load(project.graph_path)
     errors: list[str] = []
-    target: Graph | None = None
-    try:
-        target = graphs.load(project.change_graph_path(change_id))
-    except ValidationError as error:
-        errors += [str(error), *error.details]
+    if target is None:
+        try:
+            target = graphs.load(project.change_graph_path(change_id))
+        except ValidationError as error:
+            errors += [str(error), *error.details]
     errors += [f"openspec: {issue}" for issue in openspec.validate_change(change_id)]
     deltas = openspec.change_deltas(change_id)
     effective: dict[str, Spec] = {}

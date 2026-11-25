@@ -1,35 +1,78 @@
 {
-  "version": 1,
-  "modules": {
-    "capabilities/database": {
-      "type": "capability",
-      "responsibility": "Owns the whole application schema (SQLAlchemy models, constraints, Alembic migrations) and database session access.",
+  "capabilities": [
+    {
+      "name": "database",
+      "description": "Owns the whole application schema (SQLAlchemy models, constraints, Alembic migrations) and database session access.",
       "dependencies": [],
-      "exports": ["Base", "Session", "SessionDep", "get_session"]
+      "exports": [
+        "Base",
+        "Session",
+        "SessionDep",
+        "get_session"
+      ]
     },
-    "capabilities/mail": {
-      "type": "capability",
-      "responsibility": "Sends outgoing e-mail and builds the base URL of links in e-mails.",
+    {
+      "name": "mail",
+      "description": "Sends outgoing e-mail and builds the base URL of links in e-mails.",
       "dependencies": [],
-      "exports": ["base_url", "send"]
+      "exports": [
+        "base_url",
+        "send"
+      ]
     },
-    "capabilities/security": {
-      "type": "capability",
-      "responsibility": "Reads the signed-in account from the cookie session and protects form and htmx requests against CSRF.",
+    {
+      "name": "security",
+      "description": "Reads the signed-in account from the cookie session and protects form and htmx requests against CSRF.",
       "dependencies": [],
-      "exports": ["CurrentAccountId", "csrf_token", "current_account_id", "require_csrf"]
+      "exports": [
+        "CurrentAccountId",
+        "csrf_token",
+        "current_account_id",
+        "require_csrf"
+      ]
     },
-    "capabilities/ui": {
-      "type": "capability",
-      "responsibility": "Shared look of every page: the HTML layout, the not-found page and wireframe components.",
+    {
+      "name": "ui",
+      "description": "Shared look of every page: the HTML layout, the not-found page and wireframe components.",
       "dependencies": [],
-      "exports": ["APP_NAME", "badge", "button", "card", "input_field", "layout", "modal", "not_found_page"]
-    },
-    "features/home": {
-      "type": "feature",
-      "responsibility": "The landing page, a showcase of the ui components.",
-      "dependencies": ["capabilities/ui"],
-      "entrypoints": [{ "type": "route", "symbol": "router", "routes": ["GET /"] }]
+      "exports": [
+        "APP_NAME",
+        "badge",
+        "button",
+        "card",
+        "input_field",
+        "layout",
+        "modal",
+        "not_found_page"
+      ]
     }
-  }
+  ],
+  "features": [
+    {
+      "name": "home",
+      "description": "The landing page, a showcase of the ui components.",
+      "dependencies": [
+        {
+          "capability": "ui",
+          "imports": [
+            "APP_NAME",
+            "badge",
+            "button",
+            "card",
+            "input_field",
+            "layout",
+            "modal"
+          ]
+        }
+      ],
+      "entrypoints": [
+        {
+          "type": "route",
+          "path": "/",
+          "protocol": "http",
+          "method": "GET"
+        }
+      ]
+    }
+  ]
 }

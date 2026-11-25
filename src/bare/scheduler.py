@@ -35,7 +35,7 @@ from bare.design import Design
 from bare.design import validate as validate_design
 from bare.errors import ApprovalError, ImplementationError, ToolError
 from bare.git import Git
-from bare.graph import Graph, Module
+from bare.graph import Feature, Module
 from bare.openspec import OpenSpec
 from bare.project import Project
 from bare.runner import Runners, Task, TaskResult
@@ -157,7 +157,7 @@ class Implementation:
             for id in pending
             if any(
                 state.modules.get(dependency, {}).get("status") not in (None, DONE)
-                for dependency in design.target.modules[id].dependencies
+                for dependency in design.target.modules[id].dependency_ids
             )
         ]
         base = self.git.head()
@@ -292,13 +292,15 @@ class Implementation:
     def _write_registration(root: Path, design: Design, state: State, extra: str | None = None) -> None:
         """app/entrypoints.py during the change: implemented features (and `extra`) with their
         target entrypoints, the others as before the change (removals happen at finalization)."""
-        modules: dict[str, Module] = {}
-        for id in sorted({*design.current.features, *design.target.features}):
-            if id in design.target.modules and (id == extra or state.done(id)):
-                modules[id] = design.target.modules[id]
-            elif id in design.current.modules:
-                modules[id] = design.current.modules[id]
-        (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(Graph(modules=modules)))
+        current = {feature.id: feature for feature in design.current.features}
+        target = {feature.id: feature for feature in design.target.features}
+        features: list[Feature] = []
+        for id in current.keys() | target.keys():
+            if id in target and (id == extra or state.done(id)):
+                features.append(target[id])
+            elif id in current:
+                features.append(current[id])
+        (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(features))
 
     # -- checks ----------------------------------------------------------------
 
@@ -338,7 +340,7 @@ class Implementation:
         for id in design.plan.removed:
             for directory in (f"app/{id}", f"tests/{id}"):
                 shutil.rmtree(root / directory, ignore_errors=True)
-        (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(design.target))
+        (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(design.target.features))
         (root / "openspec" / "architecture.json").write_text(design.target.dumps())
         result = self._check(root, design, None, self._log_path(design.change_id, "finalize", "check"))
         if not result.passed:

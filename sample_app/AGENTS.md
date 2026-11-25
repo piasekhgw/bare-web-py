@@ -9,7 +9,7 @@ Exactly two module types form a DAG. An edge `A -> B` means A depends on B.
 - **Feature:** independently triggered functionality with at least one entrypoint: `route` (HTTP, including webhooks, or WebSocket) or `scheduled_job` (initiated by a schedule). Multiple entrypoints are allowed. Features may depend on capabilities or none, never other features.
 - **Capability:** coherent public contract used by features or other capabilities. Capabilities may depend only on other capabilities. Exports may be functions, classes, types, ORM models or components. No mandatory `api.py`, service/repository layer or internal file layout.
 
-Modules may import only declared public symbols of declared direct module dependencies; transitive dependencies do not grant access. Standard-library and third-party imports are allowed. No event bus, publish/subscribe, event consumers or hidden inter-module communication.
+Declare each direct dependency by capability name and list the public symbols the module imports from it. Transitive dependencies grant no import access. Depend on standalone public symbols such as functions and classes. Document class methods and ORM fields in OpenSpec. Standard-library and third-party imports are allowed. No event bus, publish/subscribe, event consumers or hidden inter-module communication.
 
 Background jobs are implementation details owned by the module performing the operation, not entrypoints. Task queues defer execution; they do not connect features. Specify schedules, retries, idempotency and concurrency where relevant.
 
@@ -44,7 +44,7 @@ openspec/
     specs/                          # delta specs, matching paths
 ```
 
-Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph manifest is a structural index, not a second behavioral spec: record IDs, types, responsibilities, direct dependencies, public export paths and entrypoints with enough detail to validate registration.
+Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The manifest records feature and capability names and responsibilities, symbol dependencies, capability exports, and feature entrypoints. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --architecture <file>`. The CLI derives module dependencies and implementation levels from the symbol declarations.
 
 Specs define observable behavior, errors, invariants, security and acceptance scenarios. Public contracts specify signatures/types, pre/postconditions, side effects and concurrency/transaction semantics as applicable; database contracts include model fields and constraints. Preserve interface details in main specs and/or the committed manifest after archival. Keep rationale in OpenSpec `design.md`; do not prescribe private details unnecessarily.
 
@@ -54,7 +54,7 @@ Use `bare-design` and `bare-implement`. In `design`, change specifications and g
 
 ## Quality
 
-`bare check` enforces graph/code agreement, public imports/exports, entrypoints and structural contracts. Reject forbidden dependencies, private imports and undeclared edges.
+`bare check` verifies that the cross-module imports in each module's source match its declared symbols and that capability exports match the graph and literal `__all__`. It also checks entrypoint registration and structural contracts.
 
 Require ruff, `pyright --strict`, all spec-derived tests, 100% branch coverage from spec tests, vulture, Bandit, Semgrep (`p/fastapi`) and `uv audit`. Tests must trace requirements/scenarios and cover edge cases, failures, invariants, cross-module contracts and application bootstrap. Test authorization, ownership, CSRF and rate limits where relevant; scanners alone are insufficient. Mutation testing is not required. Independent audit covers behavior static checks cannot prove; unresolved findings block completion.
 
@@ -81,7 +81,8 @@ Every feature MUST define at least one entrypoint
 in `routes/` or `scheduled_jobs/`.
 
 `routes/__init__.py` exposes the aggregated FastAPI
-router. `scheduled_jobs/__init__.py` explicitly
+router. Describe each HTTP or WebSocket route separately in the manifest.
+Routes use the package's `router` symbol by default. `scheduled_jobs/__init__.py` explicitly
 exports all scheduled jobs.
 
 Background jobs are not entrypoints.

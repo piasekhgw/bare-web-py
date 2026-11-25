@@ -1,3 +1,4 @@
+import json
 import shutil
 
 import pytest
@@ -27,7 +28,7 @@ def write(root, relative, text):
 
 def test_the_template_passes(project, graph, specs):
     assert architecture.check(project, graph, specs=specs) == []
-    assert (project / "app" / "entrypoints.py").read_text() == architecture.entrypoints_source(graph)
+    assert (project / "app" / "entrypoints.py").read_text() == architecture.entrypoints_source(graph.features)
 
 
 def test_template_specs_are_traced_completely(specs):
@@ -49,7 +50,19 @@ def test_template_specs_are_traced_completely(specs):
         ("import app.capabilities.mail\n", "capabilities/mail is not a declared dependency"),
         ("from app.capabilities.ui.layout import layout\n", "private submodule"),
         ("from app.capabilities.ui import nothing\n", "not a public export of capabilities/ui"),
-        ("from app.capabilities import ui\nui.secret()\n", "ui.secret is not a public export of capabilities/ui"),
+        ("from app.capabilities.ui import not_found_page\n", "'not_found_page' is not a declared import"),
+        (
+            "import app.capabilities.ui as other_ui\nother_ui.not_found_page()\n",
+            "'not_found_page' is not a declared import",
+        ),
+        (
+            "from app.capabilities import ui as other_ui\ngetattr(other_ui, 'not_found_page')()\n",
+            "access public symbols directly on the capability package",
+        ),
+        (
+            "from app.capabilities import ui\nui.secret()\n",
+            "may not import ui.secret: not a public export of capabilities/ui",
+        ),
         ("from app.config import get_settings\n", "modules never import bootstrap code"),
         ("from app.features.other import x\n", "no module features/other in the graph"),
         ("class Note:\n    __tablename__ = 'notes'\n", "ORM model Note: only capabilities/database declares models"),
@@ -123,15 +136,10 @@ def test_entrypoint_packages_define_a_literal_all(project, graph):
     ]
 
 
-def test_scheduled_jobs_come_from_their_own_package(project):
-    graph = graphs.parse(
-        """{"version": 1, "modules": {
-          "capabilities/ui": {"type": "capability", "responsibility": "UI.", "dependencies": [],
-            "exports": ["APP_NAME", "badge", "button", "card", "input_field", "layout", "modal", "not_found_page"]},
-          "features/home": {"type": "feature", "responsibility": "Home.", "dependencies": ["capabilities/ui"],
-            "entrypoints": [{"type": "route", "symbol": "router", "routes": ["GET /"]},
-                            {"type": "scheduled_job", "symbol": "cleanup", "schedule": "0 * * * *"}]}}}"""
-    )
+def test_scheduled_jobs_come_from_their_own_package(project, graph):
+    target = graph.to_json()
+    target["features"][0]["entrypoints"].append({"type": "scheduled_job", "symbol": "cleanup", "schedule": "0 * * * *"})
+    graph = graphs.parse(json.dumps(target))
 
     problems = architecture.check(project, graph, modules={"features/home"})
     assert problems == ["app/features/home/scheduled_jobs: missing package (scheduled_jobs/__init__.py)"]
@@ -183,15 +191,16 @@ def test_module_level_markers_trace(project, graph, specs):
 
 def test_entrypoints_source_lists_routes_and_jobs():
     graph = graphs.parse(
-        """{"version": 1, "modules": {
-          "features/b": {"type": "feature", "responsibility": "B.", "dependencies": [],
+        """{"capabilities": [], "features": [
+          {"name": "b", "description": "B.", "dependencies": [],
             "entrypoints": [{"type": "scheduled_job", "symbol": "cleanup", "schedule": "0 * * * *"},
-                            {"type": "route", "symbol": "router", "routes": ["GET /b"]}]},
-          "features/a": {"type": "feature", "responsibility": "A.", "dependencies": [],
-            "entrypoints": [{"type": "route", "symbol": "router", "routes": ["GET /a"]}]}}}"""
+                            {"type": "route", "protocol": "http", "method": "GET", "path": "/b"},
+                            {"type": "route", "protocol": "websocket", "path": "/b/live"}]},
+          {"name": "a", "description": "A.", "dependencies": [],
+            "entrypoints": [{"type": "route", "protocol": "http", "method": "GET", "path": "/a"}]}]}"""
     )
 
-    source = architecture.entrypoints_source(graph)
+    source = architecture.entrypoints_source(graph.features)
 
     assert (
         "from app.features.a.routes import router as a_router\n"
@@ -200,3 +209,30 @@ def test_entrypoints_source_lists_routes_and_jobs():
     ) in source
     assert "ROUTERS: list[APIRouter] = [\n    a_router,\n    b_router,\n]\n" in source
     assert source.endswith("SCHEDULED_JOBS: list[object] = [\n    b_cleanup,\n]\n")
+
+
+def test_source_must_import_every_declared_symbol(project, graph):
+    write(
+        project,
+        "app/features/home/views/home.py",
+        "from app.capabilities.ui import layout as render\nfrom app.capabilities import ui\nui.button()\n",
+    )
+
+    problems = architecture.check(project, graph, modules={"features/home"})
+
+    assert problems == [
+        f"app/features/home: declared import {symbol!r} from capabilities/ui is missing from source"
+        for symbol in ["APP_NAME", "badge", "card", "input_field", "modal"]
+    ]
+
+
+def test_all_cannot_hide_nonliteral_items(project, graph):
+    write(
+        project,
+        "app/capabilities/mail/__init__.py",
+        "send = base_url = None\n__all__ = ['send', 'base_url', *extra]\n",
+    )
+
+    problems = architecture.check(project, graph, modules={"capabilities/mail"})
+
+    assert any("define a literal __all__" in problem for problem in problems)

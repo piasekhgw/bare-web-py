@@ -7,7 +7,7 @@ the prompts state the rules but are not the security boundary.
 
 import json
 
-from bare.graph import Graph, Module
+from bare.graph import Architecture, Module
 from bare.specs import Spec
 
 RESULT_FILE = ".bare/result.json"
@@ -24,7 +24,7 @@ Module node (openspec/changes/{change}/architecture.json):
 Effective approved spec of {module} (main spec with the change's delta specs applied):
 {spec}
 
-Direct dependencies and their public contracts (import only these exports; their specs are in
+Direct dependencies and their public contracts (import exactly these public symbols; their specs are in
 openspec/specs/<id>/spec.md and openspec/changes/{change}/specs/<id>/spec.md):
 {dependencies}
 
@@ -60,7 +60,7 @@ ROLE: coder. You may write only app/{module}/**. The tests in tests/{module}/ ar
 
 1. Implement {module} so that it meets its effective spec and the module node: {contract}.
 2. Import other modules only as their declared public exports (`from app.<id> import <export>` or
-   `from app.capabilities import <name>`), only declared direct dependencies, never bootstrap code
+   `from app.capabilities import <name>`), only declared public symbols, never bootstrap code
    (app.main, app.config, ...).{database}
 3. Follow the module structure of AGENTS.md: {structure}
 4. Loop on `uv run bare check {module} --change {change}` until it passes (architecture and traceability,
@@ -112,16 +112,18 @@ def render_spec(spec: Spec | None) -> str:
     return "\n".join(parts)
 
 
-def _dependencies(graph: Graph, module: Module) -> str:
+def _dependencies(graph: Architecture, module: Module) -> str:
     if not module.dependencies:
         return "(none)"
+    modules = graph.modules
     return "\n".join(
-        f"- {id}: {graph.modules[id].responsibility} Exports: {', '.join(graph.modules[id].exports)}"
-        for id in module.dependencies
+        f"- {dependency.module_id}: {modules[dependency.module_id].description} "
+        f"Imports: {', '.join(dependency.imports)}"
+        for dependency in module.dependencies
     )
 
 
-def _common(change: str, graph: Graph, module: Module, spec: Spec | None) -> str:
+def _common(change: str, graph: Architecture, module: Module, spec: Spec | None) -> str:
     return COMMON.format(
         module=module.id,
         type=module.type,
@@ -137,7 +139,7 @@ def _feedback(feedback: str | None) -> str:
 
 
 def tester(
-    change: str, graph: Graph, module: Module, spec: Spec | None, *, has_tests: bool, feedback: str | None = None
+    change: str, graph: Architecture, module: Module, spec: Spec | None, *, has_tests: bool, feedback: str | None = None
 ) -> str:
     return (
         _common(change, graph, module, spec)
@@ -151,7 +153,7 @@ def tester(
     )
 
 
-def coder(change: str, graph: Graph, module: Module, spec: Spec | None, *, feedback: str | None = None) -> str:
+def coder(change: str, graph: Architecture, module: Module, spec: Spec | None, *, feedback: str | None = None) -> str:
     if module.type == "capability":
         contract = f"export exactly {', '.join(module.exports)} from app/{module.id}/__init__.py"
         structure = (
@@ -167,7 +169,7 @@ def coder(change: str, graph: Graph, module: Module, spec: Spec | None, *, feedb
             "background_jobs/, services/, schemas/, views/, dependencies/; create only what is needed). "
             + "; ".join(
                 f"app/{module.id}/{directory}/__init__.py defines each {_SYMBOL_KINDS[directory]} "
-                f"({', '.join(e.symbol for e in module.entrypoints if e.directory == directory)}) "
+                f"({', '.join(module.entrypoint_symbols(directory))}) "
                 "and lists exactly those in a literal __all__"
                 for directory in directories
             )
@@ -188,7 +190,7 @@ def coder(change: str, graph: Graph, module: Module, spec: Spec | None, *, feedb
     )
 
 
-def auditor(change: str, graph: Graph, module: Module, spec: Spec | None) -> str:
+def auditor(change: str, graph: Architecture, module: Module, spec: Spec | None) -> str:
     return (
         _common(change, graph, module, spec)
         + "\n"

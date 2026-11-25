@@ -105,7 +105,7 @@ def test_design_validates_and_reports_the_plan(about_project):
     result = json.loads(out)
     assert status == 0
     assert result["ok"] is True
-    assert result["plan"]["levels"] == [{"level": 1, "modules": ["capabilities/greeting"]}]
+    assert result["plan"]["levels"] == [{"level": 0, "modules": ["capabilities/greeting"]}]
     assert result["approval"]["approved"] is False
     assert result["next"] == "bare approve add-about"
 
@@ -205,3 +205,57 @@ def test_check_against_a_change(about_project):
 
     assert status == errors.CHECK_FAILED
     assert "app/capabilities/greeting: missing package (__init__.py)" in out
+
+
+def test_design_exposes_generated_schema_without_a_project(tmp_path):
+    from bare.graph import Architecture
+
+    status, out, _ = run_cli("design", "--schema", cwd=tmp_path)
+    assert status == errors.OK
+    assert json.loads(out) == Architecture.model_json_schema()
+    assert set(json.loads(out)["$defs"]) == {
+        "Capability",
+        "Dependency",
+        "Feature",
+        "HttpRoute",
+        "ScheduledJob",
+        "WebSocketRoute",
+    }
+    status, out, _ = run_cli("design", "--schema", "--json", cwd=tmp_path)
+    assert status == errors.OK
+    assert json.loads(out)["schema"] == Architecture.model_json_schema()
+
+
+def test_design_submits_and_serializes_a_target(about_project):
+    from bare.graph import load
+
+    graph = about_project / "openspec" / "changes" / "add-about" / "architecture.json"
+    current = about_project / "openspec" / "architecture.json"
+    baseline = current.read_bytes()
+    data = json.loads(graph.read_text())
+    graph.unlink()
+    candidate = about_project / "candidate.json"
+    candidate.write_text(json.dumps(data))
+    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+
+    assert status == errors.OK
+    assert json.loads(out)["graph"] == data
+    assert graph.read_text() == load(graph).dumps()
+    assert current.read_bytes() == baseline
+
+    data["features"][0]["dependencies"][0]["imports"] = ["missing"]
+    candidate.write_text(json.dumps(data))
+    original = graph.read_bytes()
+    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+
+    assert status == errors.CHECK_FAILED
+    assert any("'missing' is not a public export" in error for error in json.loads(out)["errors"])
+    assert graph.read_bytes() == original
+
+    data["features"].pop(0)
+    candidate.write_text(json.dumps(data))
+    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+
+    assert status == errors.CHECK_FAILED
+    assert any("is not the ID of a module" in error for error in json.loads(out)["errors"])
+    assert graph.read_bytes() == original

@@ -5,7 +5,7 @@ to fix: the module graph, architecture and traceability (in-process, see
 architecture.py), then ruff, pyright (strict on app/), the tests (for a module:
 its spec tests with 100% branch coverage of its code, then all its tests),
 vulture, Bandit, Semgrep (p/fastapi) and, for the whole project, a dependency
-audit. Standard library only.
+audit.
 """
 
 import subprocess
@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TextIO
 
 from bare import architecture
-from bare.graph import Graph
+from bare.graph import Architecture
 from bare.specs import Spec
 
 Runner = Callable[[list[str], Path, Mapping[str, str] | None], int]
@@ -74,7 +74,7 @@ class Result:
 
 def run(
     root: Path,
-    graph: Graph,
+    graph: Architecture,
     module: str | None,
     *,
     specs: dict[str, Spec] | None,

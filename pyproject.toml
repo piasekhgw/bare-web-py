@@ -5,8 +5,8 @@ description = "Development-only CLI for spec-driven development of modular FastA
 license = "MIT"
 authors = [{ name = "Wojciech Piasecki" }]
 requires-python = ">=3.12"
-# Standard library only; OpenSpec, git and uv are external tools (see AGENTS.md).
-dependencies = []
+# OpenSpec, git and uv are external tools (see AGENTS.md).
+dependencies = ["pydantic>=2,<3"]
 
 [project.scripts]
 bare = "bare.cli:main"
