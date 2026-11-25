@@ -11,6 +11,7 @@ from bare.graph import Graph, Module
 from bare.specs import Spec
 
 RESULT_FILE = ".bare/result.json"
+_SYMBOL_KINDS = {"routes": "aggregated FastAPI router", "scheduled_jobs": "scheduled job"}
 
 COMMON = """\
 You work on module `{module}` ({type}) of change `{change}` in an isolated workspace of a bare-py
@@ -61,9 +62,10 @@ ROLE: coder. You may write only app/{module}/**. The tests in tests/{module}/ ar
 2. Import other modules only as their declared public exports (`from app.<id> import <export>` or
    `from app.capabilities import <name>`), only declared direct dependencies, never bootstrap code
    (app.main, app.config, ...).{database}
-3. Loop on `uv run bare check {module} --change {change}` until it passes (architecture and traceability,
+3. Follow the module structure of AGENTS.md: {structure}
+4. Loop on `uv run bare check {module} --change {change}` until it passes (architecture and traceability,
    ruff, pyright strict, the spec tests with 100% branch coverage, all module tests, vulture, Bandit, Semgrep).
-4. Never weaken, skip or edit the tests. If a test contradicts the spec, report status "test_defect" with
+5. Never weaken, skip or edit the tests. If a test contradicts the spec, report status "test_defect" with
    the test and the reason. If the spec or a contract is infeasible, incomplete or must change, report
    status "needs_design" with the reason: contracts change only in design with a new approval.
 {feedback}
@@ -87,7 +89,7 @@ ROLE: independent auditor. You are READ-ONLY: do not change any file except {res
 3. Report observable behavior the spec does not describe and that checks cannot catch: unspecified routes
    or branches, data reachable across owners, state changes without CSRF or access checks, secrets in logs,
    mail or session, network calls, imports beyond the declared contracts, ORM models outside
-   capabilities/database, architecture or security violations.
+   capabilities/database, background jobs registered as entrypoints, architecture or security violations.
 4. Verdict: "rejected" if anything is not_met, has no_evidence or is an unresolved finding; else "accepted".
 
 Write {result} as JSON:
@@ -152,9 +154,25 @@ def tester(
 def coder(change: str, graph: Graph, module: Module, spec: Spec | None, *, feedback: str | None = None) -> str:
     if module.type == "capability":
         contract = f"export exactly {', '.join(module.exports)} from app/{module.id}/__init__.py"
+        structure = (
+            f"app/{module.id}/__init__.py exposes the whole public API and lists exactly the exports in a literal "
+            "__all__; the internal layout is free."
+        )
     else:
         symbols = ", ".join(f"{entrypoint.symbol} ({entrypoint.type})" for entrypoint in module.entrypoints)
-        contract = f"export the entrypoints {symbols} from app/{module.id}/__init__.py (bare registers them)"
+        contract = f"define the entrypoints {symbols} (bare registers them)"
+        directories = sorted({entrypoint.directory for entrypoint in module.entrypoints})
+        structure = (
+            f"use directories, no flat files next to __init__.py in app/{module.id}/ (routes/, scheduled_jobs/, "
+            "background_jobs/, services/, schemas/, views/, dependencies/; create only what is needed). "
+            + "; ".join(
+                f"app/{module.id}/{directory}/__init__.py defines each {_SYMBOL_KINDS[directory]} "
+                f"({', '.join(e.symbol for e in module.entrypoints if e.directory == directory)}) "
+                "and lists exactly those in a literal __all__"
+                for directory in directories
+            )
+            + "."
+        )
     return (
         _common(change, graph, module, spec)
         + "\n"
@@ -162,6 +180,7 @@ def coder(change: str, graph: Graph, module: Module, spec: Spec | None, *, feedb
             module=module.id,
             change=change,
             contract=contract,
+            structure=structure,
             database=DATABASE_RULES if module.id == "capabilities/database" else "",
             feedback=_feedback(feedback),
             result=RESULT_FILE,

@@ -14,6 +14,8 @@ from email.message import EmailMessage
 
 from app.capabilities.mail.config import get_settings
 
+__all__ = ["base_url", "send"]
+
 # Messages delivered in tests (APP_ENV=test); tests clear it themselves.
 outbox: list[EmailMessage] = []
 

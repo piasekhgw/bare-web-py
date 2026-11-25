@@ -13,6 +13,9 @@ execution plan of a change.
       "packages": ["stripe>=12"]
     }
 
+A feature's entrypoint symbol lives in the package of its type inside the feature:
+`routes/` for routes, `scheduled_jobs/` for scheduled jobs.
+
 `packages` (optional) lists third-party requirements a change needs;
 `bare implement` adds new ones centrally before the module tasks run.
 """
@@ -34,6 +37,7 @@ KEYS = {
     "capability": {"type", "responsibility", "dependencies", "exports"},
     "feature": {"type", "responsibility", "dependencies", "entrypoints"},
 }
+ENTRYPOINT_DIRECTORIES = {"route": "routes", "scheduled_job": "scheduled_jobs"}
 ENTRYPOINT_KEYS = {
     "route": ({"type", "symbol", "routes"}, {"description"}),
     "scheduled_job": ({"type", "symbol", "schedule"}, {"description"}),
@@ -47,6 +51,11 @@ class Entrypoint:
     routes: tuple[str, ...] = ()
     schedule: str | None = None
     description: str | None = None
+
+    @property
+    def directory(self) -> str:
+        """The feature subpackage that defines the symbol: routes or scheduled_jobs."""
+        return ENTRYPOINT_DIRECTORIES[self.type]
 
     def to_json(self) -> dict[str, Any]:
         data: dict[str, Any] = {"type": self.type, "symbol": self.symbol}

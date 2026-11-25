@@ -57,3 +57,54 @@ Use `bare-design` and `bare-implement`. In `design`, change specifications and g
 `bare check` enforces graph/code agreement, public imports/exports, entrypoints and structural contracts. Reject forbidden dependencies, private imports and undeclared edges.
 
 Require ruff, `pyright --strict`, all spec-derived tests, 100% branch coverage from spec tests, vulture, Bandit, Semgrep (`p/fastapi`) and `uv audit`. Tests must trace requirements/scenarios and cover edge cases, failures, invariants, cross-module contracts and application bootstrap. Test authorization, ownership, CSRF and rate limits where relevant; scanners alone are insufficient. Mutation testing is not required. Independent audit covers behavior static checks cannot prove; unresolved findings block completion.
+
+## Module structure
+
+Every module is a Python package.
+
+### Features
+
+Use directories rather than flat files:
+
+- `routes/`: HTTP, webhook and WebSocket routes.
+- `scheduled_jobs/`: scheduled jobs.
+- `background_jobs/`: deferred execution.
+- `services/`: business logic.
+- `schemas/`: Pydantic schemas.
+- `views/`: htpy views and components.
+- `dependencies/`: FastAPI dependencies.
+
+Create only directories that are needed.
+Additional descriptive directories are allowed.
+
+Every feature MUST define at least one entrypoint
+in `routes/` or `scheduled_jobs/`.
+
+`routes/__init__.py` exposes the aggregated FastAPI
+router. `scheduled_jobs/__init__.py` explicitly
+exports all scheduled jobs.
+
+Background jobs are not entrypoints.
+
+### Capabilities
+
+Internal file and directory structure is unrestricted.
+
+Every capability MUST explicitly expose its entire
+public API through its root `__init__.py` and `__all__`.
+
+Other modules may import only these exported symbols,
+directly from the capability package.
+
+The exported symbols MUST match the approved
+architecture manifest.
+
+Direct imports from another capability's internal
+files or subpackages are prohibited.
+
+No mandatory API, service or repository layer.
+
+### Enforcement
+
+`bare check` validates entrypoints, public exports,
+module dependencies and import boundaries.

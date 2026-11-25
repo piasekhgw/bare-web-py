@@ -6,7 +6,7 @@ imports SCHEDULED_JOBS so that their schedules are registered.
 
 from fastapi import APIRouter
 
-from app.features.home import router as home_router
+from app.features.home.routes import router as home_router
 
 ROUTERS: list[APIRouter] = [
     home_router,

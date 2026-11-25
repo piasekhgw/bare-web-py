@@ -1,8 +1,10 @@
 """Deterministic architecture and traceability checks of `bare check`.
 
 - Module directories (app/<id>/, tests/<id>/) and graph nodes agree.
-- A capability's __init__.py binds every declared export, a feature's every
-  entrypoint symbol; a literal __all__ lists exactly those.
+- A capability's root __init__.py binds every declared export and lists exactly
+  those in a literal __all__. A feature keeps only __init__.py and directories in
+  its root; each entrypoint symbol is bound and listed in a literal __all__ of the
+  package of its type (routes/ for routes, scheduled_jobs/ for scheduled jobs).
 - Inside app/<id>/ a module imports its own package freely and another module
   only as `from app.<dep> import <export>` or as the package
   (`from app.capabilities import ui`, then `ui.<export>`), and only declared
@@ -47,7 +49,7 @@ def entrypoints_source(graph: Graph) -> str:
         module = graph.modules[id]
         for entrypoint in sorted(module.entrypoints, key=lambda entrypoint: entrypoint.symbol):
             alias = f"{module.name}_{entrypoint.symbol}"
-            imports.append(f"from {module.package} import {entrypoint.symbol} as {alias}")
+            imports.append(f"from {module.package}.{entrypoint.directory} import {entrypoint.symbol} as {alias}")
             (routers if entrypoint.type == "route" else jobs).append(alias)
     parts = [ENTRYPOINTS_HEADER]
     if imports:
@@ -90,6 +92,7 @@ def check(
             report.add(module.code_dir, None, "missing package (__init__.py)")
             continue
         _check_public_names(root, module, report)
+        _check_layout(root, module, report)
         _check_code(root, graph, module, report)
         _check_tests(root, graph, module, report)
         if specs is not None:
@@ -159,19 +162,44 @@ def _declared(module: Module) -> list[str]:
 
 
 def _check_public_names(root: Path, module: Module, report: Report) -> None:
-    path = f"{module.code_dir}/__init__.py"
+    if module.type == "capability":
+        _check_exports(root, f"{module.code_dir}/__init__.py", list(module.exports), "export", report)
+        return
+    for directory in sorted({entrypoint.directory for entrypoint in module.entrypoints}):
+        symbols = [entrypoint.symbol for entrypoint in module.entrypoints if entrypoint.directory == directory]
+        path = f"{module.code_dir}/{directory}/__init__.py"
+        if not (root / path).is_file():
+            report.add(f"{module.code_dir}/{directory}", None, f"missing package ({directory}/__init__.py)")
+            continue
+        _check_exports(root, path, symbols, "entrypoint symbol", report)
+
+
+def _check_exports(root: Path, path: str, declared: list[str], kind: str, report: Report) -> None:
     try:
         names, all_names = _public_names(root / path)
     except SyntaxError as error:
         report.add(path, error.lineno, f"syntax error: {error.msg}")
         return
-    declared = _declared(module)
-    kind = "export" if module.type == "capability" else "entrypoint symbol"
     for name in declared:
         if name not in names:
             report.add(path, None, f"declared {kind} {name!r} is not defined")
-    if all_names is not None and sorted(all_names) != sorted(declared):
+    if all_names is None:
+        report.add(path, None, f"define a literal __all__ listing exactly the declared {kind}s: {sorted(declared)}")
+    elif sorted(all_names) != sorted(declared):
         report.add(path, None, f"__all__ must list exactly the declared {kind}s: {sorted(declared)}")
+
+
+def _check_layout(root: Path, module: Module, report: Report) -> None:
+    """A feature's root holds __init__.py and directories only (no flat files)."""
+    if module.type != "feature":
+        return
+    for path in sorted((root / module.code_dir).glob("*.py")):
+        if path.name != "__init__.py":
+            report.add(
+                path.relative_to(root).as_posix(),
+                None,
+                "features use directories (routes/, services/, ...), not flat files",
+            )
 
 
 def _python_files(directory: Path) -> list[Path]:

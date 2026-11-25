@@ -82,12 +82,14 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     ]
     assert result["archived"] is True
     assert "about_router" not in registrations["capabilities/greeting"]
-    assert "from app.features.about import router as about_router" in registrations["features/about"]
+    assert "from app.features.about.routes import router as about_router" in registrations["features/about"]
     assert openspec.archived == ["add-about"]
     root = about_project
     assert (root / "app" / "capabilities" / "greeting" / "__init__.py").is_file()
     assert (root / "tests" / "features" / "about" / "test_about.py").is_file()
-    assert "from app.features.about import router as about_router" in (root / "app" / "entrypoints.py").read_text()
+    assert (
+        "from app.features.about.routes import router as about_router" in (root / "app" / "entrypoints.py").read_text()
+    )
     assert '"features/about"' in (root / "openspec" / "architecture.json").read_text()
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()

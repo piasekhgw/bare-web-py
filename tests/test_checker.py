@@ -50,14 +50,18 @@ def test_the_whole_project_adds_the_dependency_audit(project):
 
 
 def test_architecture_problems_fail_the_check(project):
-    (project / "app" / "features" / "home" / "extra.py").write_text("from app.config import get_settings\n")
+    (project / "app" / "features" / "home" / "services").mkdir()
+    (project / "app" / "features" / "home" / "services" / "extra.py").write_text(
+        "from app.config import get_settings\n"
+    )
     graph = graphs.load(project / "openspec" / "architecture.json")
 
     result = checker.run(project, graph, "features/home", specs=None, out=io.StringIO(), runner=lambda *_: 0)
 
     assert result.failed == ["architecture and traceability"]
     assert result.problems == [
-        "app/features/home/extra.py:1: features/home may not import app.config: modules never import bootstrap code"
+        "app/features/home/services/extra.py:1: features/home may not import app.config: "
+        "modules never import bootstrap code"
     ]
 
 

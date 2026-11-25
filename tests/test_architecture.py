@@ -1,3 +1,5 @@
+import shutil
+
 import pytest
 from conftest import FakeOpenSpec
 
@@ -54,12 +56,12 @@ def test_template_specs_are_traced_completely(specs):
     ],
 )
 def test_reports_import_and_model_violations(project, graph, code, message):
-    write(project, "app/features/home/extra.py", code)
+    write(project, "app/features/home/services/extra.py", code)
 
     problems = architecture.check(project, graph, modules={"features/home"})
 
     assert any(message in problem for problem in problems), problems
-    assert all(problem.startswith("app/features/home/extra.py") for problem in problems)
+    assert all(problem.startswith("app/features/home/services/extra.py") for problem in problems)
 
 
 def test_tests_may_use_public_exports_of_any_module(project, graph):
@@ -81,6 +83,62 @@ def test_public_names_match_the_contract(project, graph):
 
     assert "app/capabilities/mail/__init__.py: declared export 'base_url' is not defined" in problems
     assert any("__all__ must list exactly the declared exports" in problem for problem in problems)
+
+
+def test_capability_must_define_a_literal_all(project, graph):
+    write(project, "app/capabilities/mail/__init__.py", "send = base_url = None\n")
+
+    problems = architecture.check(project, graph, modules={"capabilities/mail"})
+
+    assert problems == [
+        "app/capabilities/mail/__init__.py: define a literal __all__ listing exactly the declared exports: "
+        "['base_url', 'send']"
+    ]
+
+
+def test_feature_roots_hold_only_directories(project, graph):
+    write(project, "app/features/home/flat.py", "")
+
+    problems = architecture.check(project, graph, modules={"features/home"})
+
+    assert problems == ["app/features/home/flat.py: features use directories (routes/, services/, ...), not flat files"]
+
+
+def test_feature_needs_the_package_of_each_entrypoint(project, graph):
+    shutil.rmtree(project / "app/features/home/routes")
+
+    problems = architecture.check(project, graph, modules={"features/home"})
+
+    assert "app/features/home/routes: missing package (routes/__init__.py)" in problems
+
+
+def test_entrypoint_packages_define_a_literal_all(project, graph):
+    write(project, "app/features/home/routes/__init__.py", "router = None\n")
+
+    problems = architecture.check(project, graph, modules={"features/home"})
+
+    assert problems == [
+        "app/features/home/routes/__init__.py: define a literal __all__ listing exactly "
+        "the declared entrypoint symbols: ['router']"
+    ]
+
+
+def test_scheduled_jobs_come_from_their_own_package(project):
+    graph = graphs.parse(
+        """{"version": 1, "modules": {
+          "capabilities/ui": {"type": "capability", "responsibility": "UI.", "dependencies": [],
+            "exports": ["APP_NAME", "badge", "button", "card", "input_field", "layout", "modal", "not_found_page"]},
+          "features/home": {"type": "feature", "responsibility": "Home.", "dependencies": ["capabilities/ui"],
+            "entrypoints": [{"type": "route", "symbol": "router", "routes": ["GET /"]},
+                            {"type": "scheduled_job", "symbol": "cleanup", "schedule": "0 * * * *"}]}}}"""
+    )
+
+    problems = architecture.check(project, graph, modules={"features/home"})
+    assert problems == ["app/features/home/scheduled_jobs: missing package (scheduled_jobs/__init__.py)"]
+
+    write(project, "app/features/home/scheduled_jobs/__init__.py", "def cleanup(): ...\n\n__all__ = ['cleanup']\n")
+
+    assert architecture.check(project, graph, modules={"features/home"}) == []
 
 
 def test_whole_project_structure(project, graph):
@@ -135,6 +193,10 @@ def test_entrypoints_source_lists_routes_and_jobs():
 
     source = architecture.entrypoints_source(graph)
 
-    assert "from app.features.a import router as a_router\nfrom app.features.b import cleanup as b_cleanup\n" in source
+    assert (
+        "from app.features.a.routes import router as a_router\n"
+        "from app.features.b.scheduled_jobs import cleanup as b_cleanup\n"
+        "from app.features.b.routes import router as b_router\n"
+    ) in source
     assert "ROUTERS: list[APIRouter] = [\n    a_router,\n    b_router,\n]\n" in source
     assert source.endswith("SCHEDULED_JOBS: list[object] = [\n    b_cleanup,\n]\n")
