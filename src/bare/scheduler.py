@@ -6,8 +6,8 @@
    advance only when every module of the level passed.
 3. Affected features in parallel.
 4. Recheck the unchanged dependents of affected modules.
-5. Finalize: register entrypoints, remove deleted modules, write the graph,
-   check the whole project, archive the change with OpenSpec, merge.
+5. Finalize: register entrypoints, remove deleted modules, check the project,
+   archive the change with OpenSpec, promote the draft graph and merge.
 
 Each module runs fresh-context tester, coder and auditor tasks in its own git
 worktree; bare validates every diff against the task's write scope, runs the
@@ -332,13 +332,14 @@ class Implementation:
             for directory in (f"app/{id}", f"tests/{id}"):
                 shutil.rmtree(root / directory, ignore_errors=True)
         (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(design.target.features))
-        Project(root).graph_path.write_text(design.target.dumps(), encoding="utf-8")
         result = self._check(root, design, None, self._log_path(design.change_id, "finalize", "check"))
         if not result.passed:
             raise ImplementationError("the whole-project check failed at finalization", details=result.failed)
         self.openspec.at(root).archive(design.change_id)
         for id in design.plan.removed:
             shutil.rmtree(root / "openspec" / "specs" / id, ignore_errors=True)
+        project = Project(root)
+        project.draft_graph_path.replace(project.graph_path)
         workspace.commit(f"bare: finalize {design.change_id}")
         self.git.merge(workspace.branch, f"bare: implement {design.change_id}")
         workspace.remove()

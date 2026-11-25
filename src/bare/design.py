@@ -27,7 +27,8 @@ def context(project: Project) -> dict[str, Any]:
     """What a designer reads first: the rules, the committed graph and the specs."""
     data: dict[str, Any] = {
         "rules": "AGENTS.md",
-        "graph": "openspec/dependencies.json",
+        "graph": project.graph_path.name,
+        "draft_graph": project.draft_graph_path.name,
         "specs_dir": "openspec/specs",
         "changes": project.change_ids(),
     }
@@ -47,7 +48,10 @@ def validate(project: Project, openspec: OpenSpec, change_id: str, *, target: De
     errors: list[str] = []
     if target is None:
         try:
-            target = graphs.load(project.change_graph_path(change_id))
+            draft = project.draft_graph_path
+            if draft.is_symlink():
+                raise ValidationError(f"{draft}: draft graph must be a regular file")
+            target = graphs.load(draft)
         except ValidationError as error:
             errors += [str(error), *error.details]
     errors += [f"openspec: {issue}" for issue in openspec.validate_change(change_id)]

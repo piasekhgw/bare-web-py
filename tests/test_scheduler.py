@@ -4,7 +4,7 @@ import pytest
 from conftest import ABOUT, FakeOpenSpec, approve
 
 from bare.approval import Approvals
-from bare.errors import ApprovalError, ImplementationError
+from bare.errors import ApprovalError, ImplementationError, ToolError
 from bare.git import Git
 from bare.graph import load
 from bare.project import Project
@@ -62,6 +62,7 @@ def roles(runner):
 
 def test_implements_levels_then_features_and_finalizes(about_project):
     approve(about_project)
+    draft = (about_project / "dependencies.draft.json").read_bytes()
     openspec = FakeOpenSpec(about_project)
     commands = Commands()
     implement, runner = implementation(about_project, good, commands=commands, openspec=openspec)
@@ -96,7 +97,10 @@ def test_implements_levels_then_features_and_finalizes(about_project):
         assert "Greeting text" in task.prompt
         assert "Subresource Integrity" in task.prompt
         assert "STARTTLS" not in task.prompt
-    assert "features/about" in load(root / "openspec" / "dependencies.json").modules
+    assert "features/about" in load(root / "dependencies.json").modules
+    assert (root / "dependencies.json").read_bytes() == draft
+    assert not (root / "dependencies.draft.json").exists()
+    assert not list((root / "openspec").rglob("dependencies*.json"))
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()
     git = Git(root)
@@ -118,7 +122,7 @@ def test_requires_approval(about_project):
 
 def test_removed_feature_disappears_from_the_final_registry(about_project):
     project = Project(about_project)
-    target_path = project.change_graph_path("add-about")
+    target_path = project.draft_graph_path
     target = load(target_path)
     target.features[:] = [feature for feature in target.features if feature.name != "home"]
     target_path.write_text(target.dumps())
@@ -251,3 +255,30 @@ def test_material_changes_during_implementation_stop_it(about_project):
 
     with pytest.raises(ApprovalError, match="changed since approval"):
         implement.run("add-about")
+
+
+def test_archive_failure_keeps_current_graph_and_draft_for_retry(about_project, monkeypatch):
+    approve(about_project)
+    project = Project(about_project)
+    current = project.graph_path.read_bytes()
+    draft = project.draft_graph_path.read_bytes()
+
+    def fail_archive(self, change_id):
+        assert self.root != about_project
+        assert (self.root / "dependencies.json").read_bytes() == current
+        raise ToolError(f"could not archive {change_id}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeOpenSpec, "archive", fail_archive)
+        first, _ = implementation(about_project, good)
+        with pytest.raises(ToolError, match="could not archive add-about"):
+            first.run("add-about")
+
+    assert project.graph_path.read_bytes() == current
+    assert project.draft_graph_path.read_bytes() == draft
+    assert project.change_dir("add-about").is_dir()
+    second, runner = implementation(about_project, good)
+    assert second.run("add-about")["archived"]
+    assert runner.tasks == []
+    assert project.graph_path.read_bytes() == draft
+    assert not project.draft_graph_path.exists()

@@ -166,6 +166,7 @@ def project(tmp_path: Path) -> Path:
 
 def add_change(root: Path, change_id: str = "add-about", *, commit: bool = True) -> Path:
     shutil.copytree(ABOUT / "change", root / "openspec" / "changes" / change_id)
+    shutil.copyfile(ABOUT / "dependencies.draft.json", Project(root).draft_graph_path)
     if commit:
         Git(root).commit_all(f"Design {change_id}")
     return root / "openspec" / "changes" / change_id

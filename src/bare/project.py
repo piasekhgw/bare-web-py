@@ -8,6 +8,8 @@ from bare.errors import UsageError
 
 # OpenSpec change IDs are kebab-case.
 CHANGE_ID = re.compile(r"\A[a-z0-9]+(-[a-z0-9]+)*\Z")
+GRAPH_FILENAME = "dependencies.json"
+DRAFT_GRAPH_FILENAME = "dependencies.draft.json"
 
 
 @dataclass(frozen=True)
@@ -20,7 +22,11 @@ class Project:
 
     @property
     def graph_path(self) -> Path:
-        return self.openspec_dir / "dependencies.json"
+        return self.root / GRAPH_FILENAME
+
+    @property
+    def draft_graph_path(self) -> Path:
+        return self.root / DRAFT_GRAPH_FILENAME
 
     @property
     def specs_dir(self) -> Path:
@@ -33,14 +39,6 @@ class Project:
 
     def change_dir(self, change_id: str) -> Path:
         return self.openspec_dir / "changes" / change_id
-
-    def change_graph_path(self, change_id: str) -> Path:
-        return self.change_dir(change_id) / "dependencies.json"
-
-    def require(self) -> "Project":
-        if not (self.graph_path.is_file() and (self.root / "app" / "main.py").is_file()):
-            raise UsageError(f"{self.root} is not a bare-py application (no openspec/dependencies.json, app/main.py)")
-        return self
 
     def require_change(self, change_id: str) -> Path:
         if not CHANGE_ID.match(change_id):
@@ -58,8 +56,9 @@ class Project:
 
 
 def find_project(start: Path) -> Project:
-    """The application containing `start` (the nearest directory with openspec/dependencies.json)."""
+    """Find the nearest application root containing the implemented graph."""
     for directory in [start, *start.parents]:
-        if (directory / "openspec" / "dependencies.json").is_file():
-            return Project(directory).require()
-    raise UsageError(f"{start} is not inside a bare-py application (no openspec/dependencies.json)")
+        project = Project(directory)
+        if project.graph_path.is_file() and (directory / "app" / "main.py").is_file():
+            return project
+    raise UsageError(f"{start} is not inside a bare-py application (requires {GRAPH_FILENAME} and app/main.py)")

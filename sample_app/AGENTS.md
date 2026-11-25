@@ -34,17 +34,17 @@ app/
 tests/
   features/<name>/
   capabilities/<name>/
+dependencies.json                   # implemented graph
+dependencies.draft.json             # complete target graph, while a change is open
 openspec/
   config.yaml
-  dependencies.json                 # committed DAG
   specs/features/<name>/spec.md
   specs/capabilities/<name>/spec.md
   changes/<change-id>/
-    dependencies.json               # complete target DAG
     specs/                          # delta specs, matching paths
 ```
 
-Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph lists features and capabilities and their direct dependencies. Record those dependencies only in the graph. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --dependencies <file>`. The CLI derives module dependencies and implementation levels from the declared module dependencies.
+Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph lists features and capabilities and their direct dependencies. Record those dependencies only in the graph. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --dependencies <file>`. Keep one draft per branch and commit it with the OpenSpec artifacts for the same change. Approval covers both graphs and the approved specs. After checks and OpenSpec archival succeed, `bare implement` promotes the draft to `dependencies.json` in its finalization commit. The draft stays in place if implementation fails.
 
 OpenSpec defines module responsibilities, each public export and entrypoint, observable behavior, errors, invariants, security and acceptance scenarios. Public contracts specify signatures/types, pre/postconditions, side effects and concurrency/transaction semantics as applicable; database contracts include model fields and constraints. Preserve contracts in main OpenSpec specs after archival. Keep rationale in OpenSpec `design.md`; do not prescribe private details unnecessarily.
 

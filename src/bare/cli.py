@@ -125,10 +125,7 @@ class CLI:
             target = graphs.parse(submitted, source="stdin" if source == "-" else source)
         design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
         if target is not None:
-            path = project.change_graph_path(args.change_id)
-            expected_dir = project.root.resolve() / path.parent.relative_to(project.root)
-            if path.parent.resolve() != expected_dir:
-                raise ValidationError(f"cannot write {path}: change directory must not be redirected")
+            path = project.draft_graph_path
             serialized = design.target.dumps().encode("utf-8")
             try:
                 if path.is_symlink() or not path.is_file() or path.read_bytes() != serialized:

@@ -72,9 +72,9 @@ def test_delta_specs_must_name_modules(project):
 
 def test_removed_modules_must_remove_their_requirements(project):
     change = add_change(project, commit=False)
-    graph = json.loads((change / "dependencies.json").read_text())
+    graph = json.loads((project / "dependencies.draft.json").read_text())
     graph["features"] = [feature for feature in graph["features"] if feature["name"] != "home"]
-    (change / "dependencies.json").write_text(json.dumps(graph))
+    (project / "dependencies.draft.json").write_text(json.dumps(graph))
 
     assert errors(project) == ["features/home: a removed module's delta specs must remove all its requirements"]
 
@@ -85,7 +85,7 @@ def test_removed_modules_must_remove_their_requirements(project):
 
 
 def test_invalid_target_graph(project):
-    change = add_change(project, commit=False)
-    (change / "dependencies.json").write_text('{"capabilities": [], "features": [{"name": "x"}]}')
+    add_change(project, commit=False)
+    (project / "dependencies.draft.json").write_text('{"capabilities": [], "features": [{"name": "x"}]}')
 
     assert any("features.0.dependencies: Field required" in error for error in errors(project))

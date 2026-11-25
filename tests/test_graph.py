@@ -6,7 +6,7 @@ from bare import graph as graphs
 from bare.errors import ValidationError
 from bare.project_generator import TEMPLATE_DIR
 
-TEMPLATE_GRAPH = TEMPLATE_DIR / "openspec" / "dependencies.json"
+TEMPLATE_GRAPH = TEMPLATE_DIR / "dependencies.json"
 
 
 def node(name, *dependencies):

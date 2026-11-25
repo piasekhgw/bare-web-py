@@ -8,8 +8,8 @@ so agents with write access to the repository cannot forge it. An agent that
 can write to that directory could; keep agents' write permissions away from it.
 
 Approved inputs: the change directory (except tasks.md, whose task progress
-does not matter), openspec/dependencies.json and openspec/specs/. Any change
-to them invalidates the approval.
+does not matter), the current and draft dependency graphs, and openspec/specs/.
+Any change to them invalidates the approval.
 """
 
 import getpass
@@ -27,7 +27,7 @@ from typing import Any
 
 from bare.errors import ApprovalError, UsageError
 from bare.git import Git
-from bare.project import Project
+from bare.project import DRAFT_GRAPH_FILENAME, GRAPH_FILENAME, Project
 
 RECORD_VERSION = 1
 # Task progress, not approved content.
@@ -44,7 +44,7 @@ def config_dir() -> Path:
 def approved_inputs(project: Project, change_id: str) -> dict[str, str]:
     """sha256 per approved input file, keyed by its path relative to the project."""
     change_dir = project.change_dir(change_id)
-    paths = [project.graph_path]
+    paths = [project.graph_path, project.draft_graph_path]
     paths += [path for path in change_dir.rglob("*") if path.is_file() and path.name not in UNAPPROVED_FILES]
     paths += [path for path in project.specs_dir.rglob("*") if path.is_file()]
     return {
@@ -57,7 +57,7 @@ def approved_inputs(project: Project, change_id: str) -> dict[str, str]:
 def is_approved_input(path: str, change_id: str) -> bool:
     change = f"openspec/changes/{change_id}/"
     return (
-        path == "openspec/dependencies.json"
+        path in {GRAPH_FILENAME, DRAFT_GRAPH_FILENAME}
         or path.startswith("openspec/specs/")
         or (path.startswith(change) and Path(path).name not in UNAPPROVED_FILES)
     )

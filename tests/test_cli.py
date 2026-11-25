@@ -111,12 +111,12 @@ def test_design_validates_and_reports_the_plan(about_project):
 
 
 def test_design_reports_errors(about_project):
-    (about_project / "openspec" / "changes" / "add-about" / "dependencies.json").write_text("{")
+    (about_project / "dependencies.draft.json").write_text("{")
 
     status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
 
     assert status == errors.CHECK_FAILED
-    assert any("dependencies.json: invalid JSON" in error for error in json.loads(out)["errors"])
+    assert any("dependencies.draft.json: invalid JSON" in error for error in json.loads(out)["errors"])
 
 
 def test_design_outside_an_application(tmp_path):
@@ -224,8 +224,8 @@ def test_design_exposes_generated_schema_without_a_project(tmp_path):
 def test_design_submits_and_serializes_a_target(about_project):
     from bare.graph import load
 
-    graph = about_project / "openspec" / "changes" / "add-about" / "dependencies.json"
-    current = about_project / "openspec" / "dependencies.json"
+    graph = about_project / "dependencies.draft.json"
+    current = about_project / "dependencies.json"
     baseline = current.read_bytes()
     data = json.loads(graph.read_text())
     graph.unlink()
@@ -237,6 +237,7 @@ def test_design_submits_and_serializes_a_target(about_project):
     assert json.loads(out)["graph"] == data
     assert graph.read_text() == load(graph).dumps()
     assert current.read_bytes() == baseline
+    assert not list((about_project / "openspec").rglob("dependencies*.json"))
 
     data["features"][0]["dependencies"] = ["missing"]
     candidate.write_text(json.dumps(data))

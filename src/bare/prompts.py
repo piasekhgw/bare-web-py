@@ -18,7 +18,7 @@ You work on module `{module}` ({type}) of change `{change}` in an isolated works
 application. Read AGENTS.md (the architecture, contract and quality rules) first. You have fresh context:
 use only what this task gives you and what is in the workspace.
 
-Module node (openspec/changes/{change}/dependencies.json):
+Module node (dependencies.draft.json):
 {node}
 
 Effective approved spec of {module} (main spec with the change's delta specs applied):

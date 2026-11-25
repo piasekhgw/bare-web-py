@@ -15,4 +15,4 @@ Do not implement modules directly, dispatch subagents yourself, bypass approval,
 - If implementation fails, report the failing module and diagnostics; use the CLI's retry/resume mechanism for code failures without changing approved contracts.
 - If requirements or contracts must change, return to `bare-design` and obtain renewed approval before retrying.
 
-Report completion only after the CLI confirms successful verification and finalization. Report blocked or failed work explicitly. `bare check [module]` can rerun deterministic checks independently.
+Report completion only after the CLI confirms successful verification and finalization. The finalization commit promotes the approved `dependencies.draft.json` to `dependencies.json`. Report blocked or failed work explicitly. `bare check [module]` can rerun deterministic checks independently.

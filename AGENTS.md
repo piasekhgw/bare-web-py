@@ -12,7 +12,7 @@
 
 - `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec and install skills for the selected coding agents.
 - `bare design --schema`: output the JSON Schema generated from the strict Pydantic dependency graph models.
-- `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan. Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
+- `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan from the current root graph (`dependencies.json`) and draft (`dependencies.draft.json`). Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
 - `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization.
 - `bare check [module]`: rerun deterministic checks independently.
 
@@ -32,7 +32,7 @@ Approval is the only manual gate, not a third phase. Hash the approved specs, de
 
 1. Implement capabilities by topological level: level 0 has no dependencies; each other level is one above the highest dependency level. Run independent tasks in parallel; advance only after the level passes checks.
 2. Implement affected features in parallel after the capability phase completes.
-3. Centrally generate the feature registry (including removals), run whole-project checks, finalize the graph and archive via OpenSpec. Do not report success if finalization fails.
+3. Centrally generate the feature registry (including removals), run whole-project checks, archive via OpenSpec and promote the draft graph in the finalization commit. Do not report success if finalization fails.
 
 Failed prerequisites block dependent tasks. Keep minimal progress data for safe retry/resume, not additional workflow phases. Contract or requirement changes return to `design` and require renewed approval.
 
