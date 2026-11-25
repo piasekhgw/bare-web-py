@@ -1,9 +1,9 @@
 """sample_app/ tasks:
 
-    uv run scripts/sample_app.py generate   Regenerate sample_app/ from src/bare/templates
-                                            (keeps uv.lock, .venv/ and build output; delete
-                                            files removed from the templates by hand)
-    uv run scripts/sample_app.py test       Run sample_app's own test suite (needs PostgreSQL)
+uv run scripts/sample_app.py generate   Regenerate sample_app/ from src/bare/template/
+                                        (keeps uv.lock, .venv/ and build output; removes
+                                        files the template no longer generates)
+uv run scripts/sample_app.py test       Run sample_app's own test suite (needs PostgreSQL)
 """
 
 import os
@@ -22,6 +22,13 @@ def generate() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         staging = Path(tmp) / "sample_app"
         sample_app_builder.build(staging)
+        if SAMPLE_APP_DIR.exists():
+            for relative in sample_app_builder.files(SAMPLE_APP_DIR) - sample_app_builder.files(staging):
+                (SAMPLE_APP_DIR / relative).unlink()
+                print(f"Removed sample_app/{relative}")
+            for path in sorted(SAMPLE_APP_DIR.rglob("*"), reverse=True):
+                if path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
         shutil.copytree(staging, SAMPLE_APP_DIR, dirs_exist_ok=True)
     print("Regenerated sample_app/")
 

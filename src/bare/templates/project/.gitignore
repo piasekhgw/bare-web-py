@@ -1,5 +1,0 @@
-/.venv/
-/.env
-/static/app.css
-__pycache__/
-.pytest_cache/

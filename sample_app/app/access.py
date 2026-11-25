@@ -1,5 +1,5 @@
-"""Host-wide access rules: main.py runs check_access before every route of the
-Host and of every module (FastAPI(dependencies=[Depends(check_access)])).
+"""Application-wide access rules: main.py runs check_access before every route
+of every feature (FastAPI(dependencies=[Depends(check_access)])).
 
 It allows every request. To refuse one, raise an HTTPException, e.g. send
 logged-out visitors to the login page:

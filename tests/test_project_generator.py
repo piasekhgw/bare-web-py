@@ -17,15 +17,27 @@ def test_copies_every_template_file_including_dotfiles(tmp_path):
     assert generated == template_files()
     assert ".gitignore" in generated
     assert ".python-version" in generated
-    assert "alembic/versions/20200101000000_create_set_updated_at_function.py" in generated
+    assert "app/capabilities/database/migrations/versions/20200101000000_create_set_updated_at_function.py" in generated
+    assert "openspec/architecture.json" in generated
+    assert "openspec/changes/archive/.gitkeep" in generated
     assert not [path for path in generated if "__pycache__" in path or path.endswith(".pyc")]
 
 
 def test_sets_project_name(tmp_path):
     generate(tmp_path / "project", name="acme-shop")
 
-    assert 'NAME = "acme-shop"' in (tmp_path / "project" / "app" / "config.py").read_text()
-    assert 'name = "acme-shop"' in (tmp_path / "project" / "pyproject.toml").read_text()
+    root = tmp_path / "project"
+    assert 'NAME = "acme-shop"' in (root / "app" / "capabilities" / "database" / "config.py").read_text()
+    assert 'APP_NAME = "acme-shop"' in (root / "app" / "capabilities" / "ui" / "layout.py").read_text()
+    assert 'name = "acme-shop"' in (root / "pyproject.toml").read_text()
+
+
+def test_sets_the_runners(tmp_path):
+    ProjectGenerator(name="acme", destination=tmp_path / "p", runner="codex", auditor="claude").generate()
+    ProjectGenerator(name="acme", destination=tmp_path / "q", runner="copilot").generate()
+
+    assert 'runner = "codex"\nauditor = "claude"\n' in (tmp_path / "p" / "pyproject.toml").read_text()
+    assert 'runner = "copilot"\nauditor = "copilot"\n' in (tmp_path / "q" / "pyproject.toml").read_text()
 
 
 def test_pyproject_uses_released_package_by_default(tmp_path):
@@ -58,3 +70,12 @@ def test_refuses_non_empty_destination(tmp_path):
     with pytest.raises(Error, match="not empty"):
         generate(destination)
     assert [path.name for path in destination.iterdir()] == ["keep.txt"]
+
+
+def test_accepts_a_directory_with_only_a_git_repository(tmp_path):
+    destination = tmp_path / "project"
+    (destination / ".git").mkdir(parents=True)
+
+    generate(destination)
+
+    assert (destination / "app" / "main.py").is_file()

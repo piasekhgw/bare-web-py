@@ -1,5 +1,5 @@
-"""ASGI middleware of the Host (added in main.py), for every response: the
-Host's, every module's and the static files."""
+"""ASGI middleware (added in main.py), for every response: every feature's and
+the static files."""
 
 import re
 import sys
@@ -12,6 +12,16 @@ SECURITY_HEADERS = {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
     "referrer-policy": "strict-origin-when-cross-origin",
+    # Scripts only from this origin and the pinned htmx CDN (capabilities/ui/layout.py); no inline scripts or styles.
+    # A feature that needs more (an embed, an image CDN) sets its own header on its responses.
+    "content-security-policy": (
+        "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    "cross-origin-embedder-policy": "require-corp",
 }
 
 # Query parameters masked in the request log: every name containing one of

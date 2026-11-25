@@ -1,29 +1,35 @@
-"""`bare` command line interface."""
+"""`bare` command line interface.
 
-import sys
-from importlib.metadata import version
-from pathlib import Path
-from typing import TextIO
-
-from bare import module_installer, project_generator
-from bare.module_installer import ModuleInstaller
-from bare.project_generator import ProjectGenerator
-
-USAGE = """\
-Usage: bare <command> [options]
-
-Commands:
-  new <project_name> [--bare-path PATH]   Scaffold a new bare-py project
-  add <module> [--owner TABLE]            Install a module into the project in the current directory
-                                          (--owner: the table its rows belong to, if it has one)
-  list                                    List installable modules
-  version                                 Print the bare-py version
-  help                                    Show this message
+Every command takes --json: one JSON object on stdout
+({"ok", "command", "exit_code", ..., "errors"}) with progress on stderr.
+Exit codes are stable (bare.errors): 0 ok, 1 checks or validation failed,
+2 usage, 3 approval, 4 environment (tools, git state), 5 implementation.
 """
 
+import argparse
+import json
+import sys
+from collections.abc import Callable
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any, TextIO
 
-class UsageError(Exception):
-    pass
+from bare import checker, errors, initializer, runner
+from bare import design as designs
+from bare import graph as graphs
+from bare.approval import Approvals
+from bare.errors import BareError, UsageError
+from bare.openspec import OpenSpec
+from bare.project import find_project
+from bare.scheduler import Implementation
+
+DESCRIPTION = "Spec-driven development of modular FastAPI applications: design, approve, implement."
+EPILOG = """\
+workflow:
+  bare design <change-id>      validate a change designed with the bare-design skill; prints its plan
+  bare approve <change-id>     a human approves the change (interactive terminal only)
+  bare implement <change-id>   tester, coder and auditor per module, checks, finalization, archive
+"""
 
 
 class CLI:
@@ -33,112 +39,202 @@ class CLI:
         out: TextIO = sys.stdout,
         err: TextIO = sys.stderr,
         cwd: Path | None = None,
-        modules_dir: Path = module_installer.TEMPLATES_DIR,
+        openspec_factory: Callable[[Path], OpenSpec] = OpenSpec,
+        runners_factory: Callable[[Path], runner.Runners] = runner.configured,
+        command_runner: checker.Runner | None = None,
+        approvals_factory: Callable[..., Approvals] = Approvals,
+        is_interactive: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
+        prompt: Callable[[str], str] = input,
     ):
         self.out = out
         self.err = err
         self.cwd = Path(cwd or Path.cwd())
-        self.modules_dir = modules_dir
+        self.openspec_factory = openspec_factory
+        self.runners_factory = runners_factory
+        self.command_runner = command_runner
+        self.approvals_factory = approvals_factory
+        self.is_interactive = is_interactive
+        self.prompt = prompt
+        self.json = False
 
     def run(self, argv: list[str]) -> int:
-        command, *args = argv or [None]
-        match command:
-            case "new":
-                return self._new_project(args)
-            case "add":
-                return self._add_module(args)
-            case "list":
-                return self._list(self.out)
-            case "version" | "--version" | "-v":
-                self._puts(version("bare-py"))
-                return 0
-            case None | "help" | "--help" | "-h":
-                self._puts(USAGE, end="")
-                return 0
-            case _:
-                self._puts(f"Unknown command: {command}\n\n{USAGE}", io=self.err, end="")
-                return 1
-
-    def _new_project(self, args: list[str]) -> int:
+        parser = _parser()
         try:
-            bare_path, names = _option(args, "--bare-path")
-            if len(names) != 1:
-                raise UsageError("expected exactly one project name")
-            name = names[0]
-            ProjectGenerator(name=name, destination=self.cwd / name, bare_path=bare_path).generate()
-        except (UsageError, project_generator.Error) as error:
-            self._puts(f"bare new: {error}", io=self.err)
-            return 1
+            args = parser.parse_args(argv)
+        except SystemExit as exit:
+            return int(exit.code or 0)
+        self.json = bool(getattr(args, "json", False))
+        if args.command is None:
+            parser.print_help(self.out)
+            return errors.OK
+        if args.command == "version":
+            self._puts(version("bare-py"))
+            return errors.OK
+        try:
+            data, exit_code = getattr(self, "_" + args.command)(args)
+        except BareError as error:
+            self._finish(args.command, error.exit_code, {}, [str(error), *error.details])
+            return error.exit_code
+        self._finish(args.command, exit_code, data, [])
+        return exit_code
 
-        self._puts(
-            f"Created {name}/\n\n"
-            "Next steps:\n"
-            f"  cd {name}\n"
-            "  uv sync\n"
-            f"  createdb {name.replace('-', '_')}_development\n"
-            "  uv run alembic upgrade head\n"
-            "  TAILWINDCSS_VERSION=v4.3.5 uv run tailwindcss -i app/ui/app.css -o static/app.css --minify\n"
-            "  uv run fastapi dev"
+    # -- commands ----------------------------------------------------------------
+
+    def _init(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        if args.tools is None:
+            if not self.is_interactive():
+                raise UsageError("--tools is required when not interactive (claude, codex, copilot)")
+            args.tools = self.prompt("Coding agents (comma-separated: claude, codex, copilot) [claude]: ") or "claude"
+        data = initializer.initialize(
+            (self.cwd / args.path).resolve(),
+            tools=initializer.parse_tools(args.tools),
+            name=args.name,
+            bare_path=args.bare_path,
+            openspec_factory=self.openspec_factory,
+            out=self._progress,
         )
-        return 0
+        if not self.json:
+            self._puts("Next steps:\n" + "\n".join(f"  {step}" for step in data["next"]))  # pyright: ignore[reportGeneralTypeIssues]
+        return data, errors.OK
 
-    def _add_module(self, args: list[str]) -> int:
-        try:
-            owner, names = _option(args, "--owner")
-        except UsageError as error:
-            self._puts(f"bare add: {error}", io=self.err)
-            return 1
-        if len(names) != 1:
-            names_available = module_installer.available(self.modules_dir)
-            self._puts("Usage: bare add <module> [--owner TABLE]", io=self.err)
-            self._puts(f"Available modules: {', '.join(names_available) or 'none yet'}", io=self.err)
-            return 1
-        return self._install(name=names[0], owner=owner)
+    def _design(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd)
+        context = designs.context(project)
+        if args.change_id is None:
+            if not self.json:
+                self._puts(json.dumps(context, indent=2))
+            return {"context": context}, errors.OK
+        design = designs.validate(project, self.openspec_factory(project.root), args.change_id)
+        approval = self.approvals_factory(project).status(args.change_id)
+        plan = design.plan.to_json()
+        if not self.json:
+            self._print_plan(args.change_id, plan, approval)
+        return {
+            "change": args.change_id,
+            "valid": True,
+            "context": context,
+            "graph": design.target.to_json(),
+            "plan": plan,
+            "approval": approval,
+            "next": f"bare implement {args.change_id}" if approval["approved"] else f"bare approve {args.change_id}",
+        }, errors.OK
 
-    def _install(self, *, hint=None, **options) -> int:
-        try:
-            created = ModuleInstaller(**options, project_root=self.cwd, templates_dir=self.modules_dir).install()
-        except module_installer.Error as error:
-            self._puts(f"bare add: {error}", io=self.err)
-            return 1
-        for path in created:
-            self._puts(f"create {path}")
-        self._puts("\nNext steps:")
-        if hint and (line := hint(created)):
-            self._puts(line)
-        self._puts("  uv run alembic upgrade head")
-        self._puts("  uv run pytest")
-        return 0
+    def _approve(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd)
+        design = designs.validate(project, self.openspec_factory(project.root), args.change_id)
+        self._print_plan(args.change_id, design.plan.to_json(), None)
+        approval = self.approvals_factory(project).approve(
+            args.change_id, is_interactive=self.is_interactive, prompt=self.prompt, out=self._progress
+        )
+        self._progress(f"Approved {args.change_id} at {approval.baseline[:12]}. Next: bare implement {args.change_id}")
+        return {"change": args.change_id, "baseline": approval.baseline, "files": len(approval.files)}, errors.OK
 
-    def _list(self, io: TextIO) -> int:
-        self._puts("Available modules (bare add <module>):", io=io)
-        for name in module_installer.available(self.modules_dir):
-            self._puts(f"  {name}{self._installed_mark(name=name)}", io=io)
-        return 0
+    def _implement(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd)
+        implementation = Implementation(
+            project,
+            openspec=self.openspec_factory(project.root),
+            runners=self.runners_factory(project.root),
+            approvals=self.approvals_factory(project),
+            command_runner=self.command_runner,
+            out=self._progress,
+            max_attempts=args.max_attempts,
+            jobs=args.jobs,
+        )
+        result = implementation.run(args.change_id)
+        self._progress(f"Implemented and archived {args.change_id}.")
+        return result, errors.OK
 
-    def _installed_mark(self, **options) -> str:
-        installer = ModuleInstaller(**options, project_root=self.cwd, templates_dir=self.modules_dir)
-        return " [installed]" if installer.installed() else ""
-
-    def _puts(self, text: str, *, io: TextIO | None = None, end: str = "\n") -> None:
-        print(text, file=io or self.out, end=end)
-
-
-def _option(args: list[str], option: str) -> tuple[str | None, list[str]]:
-    value, rest = None, []
-    iterator = iter(args)
-    for arg in iterator:
-        if arg == option:
-            value = next(iterator, None)
-            if value is None:
-                raise UsageError(f"missing argument: {option}")
-        elif arg.startswith(f"{option}="):
-            value = arg.removeprefix(f"{option}=")
-        elif arg.startswith("-"):
-            raise UsageError(f"invalid option: {arg}")
+    def _check(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd)
+        openspec = self.openspec_factory(project.root)
+        if args.change:
+            design = designs.validate(project, openspec, args.change)
+            graph, specs = design.target, design.specs
         else:
-            rest.append(arg)
-    return value, rest
+            graph, specs = graphs.load(project.graph_path), openspec.specs()
+        if args.module is not None and args.module not in graph.modules:
+            raise UsageError(f"unknown module {args.module!r}: one of {', '.join(sorted(graph.modules))}")
+        result = checker.run(
+            project.root,
+            graph,
+            args.module,
+            specs=specs,
+            out=self.err if self.json else self.out,
+            runner=self.command_runner,
+        )
+        return {"module": args.module, **result.to_json()}, errors.OK if result.passed else errors.CHECK_FAILED
+
+    # -- output ------------------------------------------------------------------
+
+    def _print_plan(self, change_id: str, plan: dict[str, Any], approval: dict[str, Any] | None) -> None:
+        lines = [f"Change {change_id} is valid."]
+        for key in ("added", "changed", "removed", "recheck", "packages"):
+            if plan[key]:
+                lines.append(f"  {key}: {', '.join(plan[key])}")
+        for level in plan["levels"]:
+            lines.append(f"  capabilities level {level['level']}: {', '.join(level['modules'])}")
+        if plan["features"]:
+            lines.append(f"  features: {', '.join(plan['features'])}")
+        if approval is not None:
+            if approval["approved"]:
+                lines.append(f"Approved. Next: bare implement {change_id}")
+            else:
+                lines.append(f"Not approved: {approval['reason']}")
+                lines.append(f"Next: a human reviews the change and runs `bare approve {change_id}`.")
+        self._progress("\n".join(lines))
+
+    def _progress(self, text: str) -> None:
+        print(text, file=self.err if self.json else self.out, flush=True)
+
+    def _puts(self, text: str) -> None:
+        print(text, file=self.out)
+
+    def _finish(self, command: str, exit_code: int, data: dict[str, Any], problems: list[str]) -> None:
+        if self.json:
+            result = {"ok": exit_code == errors.OK, "command": command, "exit_code": exit_code, **data}
+            result["errors"] = problems
+            print(json.dumps(result, indent=2, default=str), file=self.out)
+        elif problems:
+            print(f"bare {command}: {problems[0]}", file=self.err)
+            for problem in problems[1:]:
+                print(f"  - {problem}", file=self.err)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="bare", description=DESCRIPTION, epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    commands = parser.add_subparsers(dest="command", metavar="<command>")
+
+    def command(name: str, help: str) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=help, description=help)
+        sub.add_argument("--json", action="store_true", help="print one JSON result on stdout")
+        return sub
+
+    init = command("init", "create an application from the template, initialize OpenSpec and install the skills")
+    init.add_argument("path", nargs="?", default=".", help="an empty directory (default: the current one)")
+    init.add_argument("--tools", help="coding agents: claude, codex, copilot (comma-separated)")
+    init.add_argument("--name", help="the project name (default: the directory name)")
+    init.add_argument("--bare-path", help="use a local bare-py checkout as the dev dependency")
+
+    design = command("design", "design context; with a change id: validate the change and print its plan")
+    design.add_argument("change_id", nargs="?")
+
+    approve = command("approve", "a human approves a validated change (interactive terminal only)")
+    approve.add_argument("change_id")
+
+    implement = command("implement", "implement an approved change, or resume its previous run")
+    implement.add_argument("change_id")
+    implement.add_argument("--jobs", type=int, default=None, help="parallel module tasks (default: up to 4)")
+    implement.add_argument("--max-attempts", type=int, default=3, help="coder attempts per module (default: 3)")
+
+    check = command("check", "the deterministic checks of the application or one module")
+    check.add_argument("module", nargs="?", help="a module ID, e.g. features/notes")
+    check.add_argument("--change", help="check against a change's target graph and effective specs")
+
+    commands.add_parser("version", help="print the bare-py version")
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,0 +1,3 @@
+/* Tailwind CSS input, compiled to static/app.css. Classes are collected from
+   every file in app/: the views of every feature and capability. */
+@import "tailwindcss" source("../..");

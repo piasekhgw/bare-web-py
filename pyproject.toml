@@ -1,11 +1,11 @@
 [project]
 name = "bare-py"
 version = "0.1.0"
-description = "Development-only CLI that scaffolds a bare-py project with a Host and installs isolated modules as plain Python files."
+description = "Development-only CLI for spec-driven development of modular FastAPI applications: LLMs design and implement, deterministic code enforces architecture, approval, execution order and checks."
 license = "MIT"
 authors = [{ name = "Wojciech Piasecki" }]
 requires-python = ">=3.12"
-# No runtime dependencies (see AGENTS.md).
+# Standard library only; OpenSpec, git and uv are external tools (see AGENTS.md).
 dependencies = []
 
 [project.scripts]
@@ -25,5 +25,12 @@ dev = ["pytest"]
 testpaths = ["tests"]
 # scripts/sample_app_builder.py, used by the sample_app drift test.
 pythonpath = ["scripts"]
-# Fixture module templates contain test_*.py files of their own.
+# Fixture projects contain test_*.py files of their own.
 norecursedirs = ["fixtures"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["sample_app", "src/bare/template", "tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

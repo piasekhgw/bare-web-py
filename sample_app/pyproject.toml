@@ -20,11 +20,17 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    # CLI that scaffolded this project and installs modules (`uv run bare list`). Never imported at runtime.
+    # The development CLI (`uv run bare design|implement|check`, see AGENTS.md). Never imported at runtime.
     "bare-py",
     "httpx>=0.28",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
+    # The deterministic checks of `uv run bare check`.
+    "bandit>=1.9",
+    "pyright>=1.1.414",
+    "pytest-cov>=7.1",
+    "ruff>=0.17",
+    "vulture>=2.16",
 ]
 
 [tool.uv.sources]
@@ -38,11 +44,54 @@ package = false
 # The app `uv run fastapi dev` / `uv run fastapi run` serve.
 entrypoint = "app.main:app"
 
+[tool.bare]
+# The coding agents `bare implement` runs: tester and coder tasks use `runner`,
+# the independent audit uses `auditor` (preferably another model). Presets:
+# "claude", "codex", "copilot"; or a name defined under [tool.bare.runners.<name>]
+# with `command = ["my-agent", "--prompt", "{prompt}"]`. `timeout` (seconds, default
+# 3600) limits each task.
+runner = "claude"
+auditor = "claude"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = ["--import-mode=importlib"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
+markers = [
+    "spec(requirement, scenario): the OpenSpec requirement and scenario of the module (tests/<module-id>/) the test proves",
+]
 asyncio_mode = "auto"
 # One event loop for the whole run: the database engine's pool lives on it.
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
+
+[tool.coverage.run]
+# `uv run bare check <module>` measures a module's branches with its spec tests only.
+branch = true
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# The imports follow the environment setup on purpose.
+"tests/conftest.py" = ["E402"]
+
+[tool.pyright]
+include = ["app", "tests"]
+venvPath = "."
+venv = ".venv"
+# Application code is checked strictly; tests are typed loosely.
+strict = ["app"]
+
+[tool.vulture]
+paths = ["app", "tests"]
+min_confidence = 80
+ignore_decorators = ["@router.*", "@app.*", "@pytest.*", "@with_children"]
+# Fixture dependencies and handler signatures name arguments they do not read.
+ignore_names = ["exc", "test_database"]
+
+[tool.bandit]
+exclude_dirs = [".venv", "tests"]

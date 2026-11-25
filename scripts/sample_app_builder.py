@@ -1,24 +1,36 @@
-"""Builds sample_app/: `bare new` plus available modules.
+"""Builds sample_app/: the project template, with the bare-py project in the
+repository next to it as the dev dependency.
 
 Shared by `uv run scripts/sample_app.py generate` and the drift test
-(tests/test_sample_app.py). Fixed install times keep migration file names
-deterministic.
+(tests/test_sample_app.py).
 """
 
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from bare import module_installer
-from bare.module_installer import ModuleInstaller
 from bare.project_generator import ProjectGenerator
 
-BASE_TIME = datetime(2026, 1, 1, tzinfo=UTC)
-MODULE_OWNERS: dict[str, str] = {}
+# Local state and build output: not generated from the template.
+IGNORED = {
+    "uv.lock",
+    ".venv",
+    ".bare",
+    "static",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".coverage",
+    "zap-report.html",
+}
 
 
 def build(destination: Path) -> None:
     ProjectGenerator(name="sample_app", destination=destination, bare_path="..").generate()
-    time = BASE_TIME
-    for name in module_installer.available():
-        ModuleInstaller(name=name, owner=MODULE_OWNERS.get(name), project_root=destination, time=time).install()
-        time += timedelta(minutes=1)
+
+
+def files(root: Path) -> set[str]:
+    """Relative paths of the generated files under root."""
+    return {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and not IGNORED & set(path.relative_to(root).parts)
+    }

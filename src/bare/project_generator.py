@@ -1,9 +1,9 @@
-"""Copies templates/project into a new directory (`bare new`)."""
+"""Copies the project template (src/bare/template/) into a new directory (`bare init`)."""
 
 import re
 from pathlib import Path
 
-TEMPLATE_DIR = Path(__file__).parent / "templates" / "project"
+TEMPLATE_DIR = Path(__file__).parent / "template"
 NAME_FORMAT = re.compile(r"\A[a-z][a-z0-9_-]*\Z")
 # Never part of a template, even if a tool left them in the source tree.
 IGNORED = re.compile(r"(\A|/)(__pycache__/|\.DS_Store\Z)|\.pyc\Z")
@@ -27,19 +27,30 @@ class ProjectGenerator:
 
     bare_path: point the generated pyproject.toml at a local bare-py checkout
     (used by sample_app/, which lives inside this repository).
+    runner, auditor: the [tool.bare] coding agents of `bare implement`.
     """
 
-    def __init__(self, *, name: str, destination: Path, bare_path: str | None = None):
+    def __init__(
+        self,
+        *,
+        name: str,
+        destination: Path,
+        bare_path: str | None = None,
+        runner: str = "claude",
+        auditor: str | None = None,
+    ):
         self.name = name
         self.destination = Path(destination)
         self.bare_path = bare_path
+        self.runner = runner
+        self.auditor = auditor or runner
 
     def generate(self) -> None:
         if not NAME_FORMAT.match(self.name):
             raise Error(
                 f"Invalid project name {self.name!r}: use lowercase letters, digits, '_' or '-', starting with a letter"
             )
-        if self.destination.exists() and any(self.destination.iterdir()):
+        if self.destination.exists() and any(p.name != ".git" for p in self.destination.iterdir()):
             raise Error(f"{self.destination} already exists and is not empty")
 
         for relative in template_files():
@@ -50,13 +61,19 @@ class ProjectGenerator:
 
     def _render(self, relative: str, content: str) -> str:
         match relative:
-            case "app/config.py":
+            case "app/capabilities/database/config.py":
                 return _substitute(relative, content, r'^NAME = ".*"$', f'NAME = "{self.name}"')
+            case "app/capabilities/ui/layout.py":
+                return _substitute(relative, content, r'^APP_NAME = ".*"$', f'APP_NAME = "{self.name}"')
             case "pyproject.toml":
                 content = _substitute(relative, content, r'^name = ".*"$', f'name = "{self.name}"')
+                content = _substitute(relative, content, r'^runner = ".*"$', f"runner = {_toml_string(self.runner)}")
+                content = _substitute(relative, content, r'^auditor = ".*"$', f"auditor = {_toml_string(self.auditor)}")
                 if self.bare_path is None:
                     return content
-                source = f"[tool.uv.sources]\nbare-py = {{ path = {_toml_string(self.bare_path)}, editable = true }}\n\n"
+                source = (
+                    f"[tool.uv.sources]\nbare-py = {{ path = {_toml_string(self.bare_path)}, editable = true }}\n\n"
+                )
                 return _substitute(relative, content, r"^\[tool\.uv\]$", f"{source}[tool.uv]")
             case _:
                 return content

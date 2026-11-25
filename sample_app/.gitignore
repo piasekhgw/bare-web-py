@@ -1,5 +1,7 @@
-/.venv/
+/.venv
 /.env
+/.bare/
 /static/app.css
 __pycache__/
 .pytest_cache/
+.coverage

@@ -1,7 +1,7 @@
 import re
 
 
-async def test_root_renders_layout_with_htmx(client):
+async def test_pages_use_htmx_layout(client):
     response = await client.get("/")
 
     assert response.status_code == 200
@@ -10,18 +10,15 @@ async def test_root_renders_layout_with_htmx(client):
     assert 'hx-boost="true"' in response.text
     assert 'hx-swap="innerHTML transition:true"' in response.text
     assert 'href="/static/app.css"' in response.text
-    assert "<dialog" in response.text
 
 
-async def test_cdn_scripts_are_pinned_with_sri(client):
+async def test_cdn_scripts_are_allowed_by_the_policy(client):
     response = await client.get("/")
 
-    scripts = re.findall(r"<script[^>]*>", response.text)
-    assert len(scripts) == 2
-    for tag in scripts:
-        assert re.search(r'src="https://cdn\.jsdelivr\.net/npm/[a-z.-]+@\d+\.\d+\.\d+/', tag)
-        assert re.search(r'integrity="sha384-[A-Za-z0-9+/]{64}"', tag)
-        assert 'crossorigin="anonymous"' in tag
+    policy = response.headers["content-security-policy"]
+    for src in re.findall(r'<script src="([^"]+)"', response.text):
+        assert src.startswith("https://cdn.jsdelivr.net/")
+    assert "script-src 'self' https://cdn.jsdelivr.net" in policy
 
 
 async def test_security_headers(client):
@@ -30,6 +27,13 @@ async def test_security_headers(client):
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    policy = response.headers["content-security-policy"]
+    assert "script-src 'self' https://cdn.jsdelivr.net" in policy
+    assert "unsafe-inline" not in policy
+    assert "frame-ancestors 'none'" in policy
+    for name in ("permissions-policy", "cross-origin-opener-policy", "cross-origin-resource-policy"):
+        assert name in response.headers
+    assert response.headers["cross-origin-embedder-policy"] == "require-corp"
 
 
 async def test_unknown_path_returns_not_found_page(client):

@@ -1,82 +1,207 @@
 import io
+import json
 from importlib.metadata import version
-from pathlib import Path
 
 import pytest
+from conftest import FakeOpenSpec, approve
+from test_scheduler import Commands, good
 
+from bare import errors
 from bare.cli import CLI
+from bare.initializer import parse_tools
+from bare.runner import FakeRunner, Runners
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures" / "modules"
 
-
-def run_cli(*argv: str, cwd: Path | None = None) -> tuple[int, str, str]:
+def run_cli(*argv, cwd, interactive=False, answer="", runner=None):
     out, err = io.StringIO(), io.StringIO()
-    status = CLI(out=out, err=err, cwd=cwd, modules_dir=FIXTURES_DIR).run(list(argv))
-    return status, out.getvalue(), err.getvalue()
+    fake = FakeRunner(runner or good)
+    cli = CLI(
+        out=out,
+        err=err,
+        cwd=cwd,
+        openspec_factory=FakeOpenSpec,
+        runners_factory=lambda root: Runners(fake, fake),
+        command_runner=Commands(),
+        is_interactive=lambda: interactive,
+        prompt=lambda _: answer,
+    )
+    return cli.run(list(argv)), out.getvalue(), err.getvalue()
 
 
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    assert run_cli("new", "acme", cwd=tmp_path)[0] == 0
-    return tmp_path / "acme"
+def test_version_and_help(tmp_path):
+    assert run_cli("version", cwd=tmp_path)[:2] == (0, version("bare-py") + "\n")
+    status, out, _ = run_cli(cwd=tmp_path)
+    assert status == 0
+    assert "bare implement <change-id>" in out
 
 
-def test_new_scaffolds_app_in_current_directory(tmp_path):
-    status, out, _ = run_cli("new", "acme", cwd=tmp_path)
+def test_unknown_command_is_a_usage_error(tmp_path):
+    assert run_cli("frobnicate", cwd=tmp_path)[0] == errors.USAGE
+
+
+def test_parse_tools():
+    assert parse_tools("github-copilot, claude,claude") == ["claude", "copilot"]
+    for value in ("", "cursor"):
+        with pytest.raises(errors.UsageError):
+            parse_tools(value)
+
+
+def test_init_creates_the_application_with_skills(tmp_path):
+    status, out, _ = run_cli("init", "shop", "--tools", "claude,codex", cwd=tmp_path)
+
+    root = tmp_path / "shop"
+    assert status == 0
+    assert "uv sync" in out
+    assert (root / "app" / "main.py").is_file()
+    assert (root / ".git").is_dir()
+    assert 'runner = "claude"\nauditor = "codex"\n' in (root / "pyproject.toml").read_text()
+    assert (root / ".agents" / "skills" / "bare-design" / "SKILL.md").is_file()
+    assert (root / ".claude" / "skills" / "bare-implement" / "SKILL.md").is_file()
+    assert (root / "CLAUDE.md").read_text() == "@AGENTS.md\n"
+    assert (root / ".agents" / "skills" / "openspec-propose").is_dir()
+    for skill in ("openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"):
+        assert not (root / ".agents" / "skills" / skill).exists()
+        assert not (root / ".claude" / "skills" / skill).is_symlink()
+
+
+def test_init_without_claude_writes_no_claude_files(tmp_path):
+    status, _, _ = run_cli("init", "shop", "--tools", "codex", "--json", cwd=tmp_path)
 
     assert status == 0
-    assert "cd acme" in out
-    assert "createdb acme_development" in out
-    assert "uv run fastapi dev" in out
-    assert (tmp_path / "acme" / "app" / "config.py").is_file()
+    assert not (tmp_path / "shop" / "CLAUDE.md").exists()
+    assert not (tmp_path / "shop" / ".claude").exists()
+    assert 'runner = "codex"\nauditor = "codex"\n' in (tmp_path / "shop" / "pyproject.toml").read_text()
 
 
-def test_new_with_bare_path(tmp_path):
-    status, _, _ = run_cli("new", "--bare-path=../bare-py", "acme", cwd=tmp_path)
-
-    assert status == 0
-    assert 'path = "../bare-py"' in (tmp_path / "acme" / "pyproject.toml").read_text()
-
-
-def test_new_reports_errors(tmp_path):
-    assert run_cli("new", cwd=tmp_path)[0] == 1
-    assert run_cli("new", "a", "b", cwd=tmp_path)[0] == 1
-    assert "invalid option: --nope" in run_cli("new", "a", "--nope", cwd=tmp_path)[2]
-
-    status, _, err = run_cli("new", "Bad", cwd=tmp_path)
-    assert status == 1
-    assert "bare new: Invalid project name" in err
-
-
-def test_version_and_help():
-    assert run_cli("version") == (0, f"{version('bare-py')}\n", "")
-    assert "Usage: bare" in run_cli("help")[1]
-    assert "Usage: bare" in run_cli()[1]
-
-
-def test_unknown_command():
-    status, _, err = run_cli("nope")
-
-    assert status == 1
-    assert "Unknown command: nope" in err
-
-
-def test_add_installs_module_and_list_marks_it(project):
-    assert run_cli("list", cwd=project)[1] == "Available modules (bare add <module>):\n  demo\n"
-
-    status, out, _ = run_cli("add", "demo", "--owner", "accounts", cwd=project)
+def test_init_asks_for_tools_when_interactive(tmp_path):
+    status, _, _ = run_cli("init", "shop", cwd=tmp_path, interactive=True, answer="copilot")
 
     assert status == 0
-    assert "create app/demo/router.py" in out
-    assert "uv run alembic upgrade head" in out
-    assert "  demo [installed]\n" in run_cli("list", cwd=project)[1]
+    assert 'runner = "copilot"' in (tmp_path / "shop" / "pyproject.toml").read_text()
 
 
-def test_add_reports_errors(project):
-    status, _, err = run_cli("add", cwd=project)
-    assert status == 1
-    assert "Available modules: demo" in err
+@pytest.mark.parametrize("argv", [["init", "shop"], ["init", "shop", "--tools", "cursor"]])
+def test_init_usage_errors(tmp_path, argv):
+    status, out, _ = run_cli(*argv, "--json", cwd=tmp_path)
 
-    status, _, err = run_cli("add", "demo", cwd=project)
-    assert status == 1
-    assert "bare add: demo belongs to an owner" in err
+    assert status == errors.USAGE
+    assert json.loads(out)["ok"] is False
+    assert not (tmp_path / "shop" / "app").exists()
+
+
+def test_init_refuses_a_non_empty_directory(tmp_path):
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "notes.txt").write_text("mine")
+
+    status, _, err = run_cli("init", "shop", "--tools", "claude", cwd=tmp_path)
+
+    assert status == errors.USAGE
+    assert "not empty" in err
+
+
+def test_design_validates_and_reports_the_plan(about_project):
+    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project / "app")
+
+    result = json.loads(out)
+    assert status == 0
+    assert result["ok"] is True
+    assert result["plan"]["levels"] == [{"level": 1, "modules": ["capabilities/greeting"]}]
+    assert result["approval"]["approved"] is False
+    assert result["next"] == "bare approve add-about"
+
+
+def test_design_reports_errors(about_project):
+    (about_project / "openspec" / "changes" / "add-about" / "architecture.json").write_text("{")
+
+    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
+
+    assert status == errors.CHECK_FAILED
+    assert any("architecture.json: invalid JSON" in error for error in json.loads(out)["errors"])
+
+
+def test_design_outside_an_application(tmp_path):
+    assert run_cli("design", cwd=tmp_path)[0] == errors.USAGE
+
+
+def test_approve_needs_a_human(about_project):
+    status, _, err = run_cli("approve", "add-about", cwd=about_project)
+
+    assert status == errors.APPROVAL
+    assert "interactive terminal" in err
+
+    status, _, _ = run_cli("approve", "add-about", cwd=about_project, interactive=True, answer="add-about")
+    assert status == 0
+    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
+    assert json.loads(out)["next"] == "bare implement add-about"
+
+
+def test_implement_requires_approval(about_project):
+    status, out, _ = run_cli("implement", "add-about", "--json", cwd=about_project)
+
+    assert status == errors.APPROVAL
+    assert json.loads(out)["exit_code"] == errors.APPROVAL
+
+
+def test_implement_runs_the_change(about_project):
+    approve(about_project)
+
+    status, out, _ = run_cli("implement", "add-about", "--json", cwd=about_project)
+
+    result = json.loads(out)
+    assert status == 0
+    assert result["archived"] is True
+    assert result["modules"]["features/about"]["status"] == "done"
+
+
+def test_implement_failure_exit_code(about_project):
+    approve(about_project)
+
+    def needs_design(task):
+        return {"status": "needs_design", "reason": "no"} if task.role == "coder" else good(task)
+
+    status, out, _ = run_cli(
+        "implement", "add-about", "--json", "--max-attempts", "1", cwd=about_project, runner=needs_design
+    )
+
+    assert status == errors.IMPLEMENTATION
+    assert json.loads(out)["errors"][1] == "capabilities/greeting: needs_design: no"
+
+
+def test_check_runs_against_the_committed_graph(project):
+    status, out, err = run_cli("check", "features/home", "--json", cwd=project)
+
+    assert status == 0
+    assert json.loads(out) == {
+        "ok": True,
+        "command": "check",
+        "exit_code": 0,
+        "module": "features/home",
+        "passed": True,
+        "failed": [],
+        "problems": [],
+        "errors": [],
+    }
+    assert "All checks passed." in err
+
+
+def test_check_reports_failures(project):
+    (project / "app" / "features" / "home" / "extra.py").write_text("from app.config import get_settings\n")
+
+    status, out, _ = run_cli("check", "--json", cwd=project)
+
+    assert status == errors.CHECK_FAILED
+    assert json.loads(out)["failed"] == ["architecture and traceability"]
+
+
+def test_check_unknown_module(project):
+    status, _, err = run_cli("check", "features/nope", cwd=project)
+
+    assert status == errors.USAGE
+    assert "unknown module 'features/nope'" in err
+
+
+def test_check_against_a_change(about_project):
+    status, out, _ = run_cli("check", "capabilities/greeting", "--change", "add-about", cwd=about_project)
+
+    assert status == errors.CHECK_FAILED
+    assert "app/capabilities/greeting: missing package (__init__.py)" in out

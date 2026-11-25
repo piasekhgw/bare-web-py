@@ -1,0 +1,24 @@
+schema: spec-driven
+
+context: |
+  A bare-py application (see AGENTS.md). Features and capabilities form a DAG
+  recorded in openspec/architecture.json. Spec paths are module IDs:
+  specs/features/<name>/spec.md and specs/capabilities/<name>/spec.md.
+  Design changes with the bare-design skill and validate them with
+  `bare design <change-id>`; implementation runs only through
+  `bare implement <change-id>` after human approval.
+
+rules:
+  design:
+    - Record the complete target graph in openspec/changes/<change-id>/architecture.json.
+    - Specify public contracts (signatures, types, side effects, transactions) of every changed capability.
+  specs:
+    - Place delta specs at the module ID of the changed module (specs/features/<name>/spec.md or specs/capabilities/<name>/spec.md).
+
+operations:
+  apply:
+    guidance:
+      - Never apply a change directly. After human approval run `bare implement <change-id>`.
+  archive:
+    guidance:
+      - "`bare implement` archives the change after verification and finalization; do not archive by hand."
