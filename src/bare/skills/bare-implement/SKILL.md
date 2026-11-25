@@ -7,6 +7,8 @@ description: Execute an approved bare-py change using the deterministic CLI sche
 
 Read the application's `AGENTS.md` and identify the intended OpenSpec change. Run `bare implement <change-id>`; use `--json` for structured results. The CLI verifies human approval and the baseline before running implementation.
 
+The CLI schedules modules from the approved dependency graph and supplies each task with the effective OpenSpec for its module and its direct dependencies.
+
 Do not implement modules directly, dispatch subagents yourself, bypass approval, use generic OpenSpec apply, or alter approved artifacts. The CLI owns dependency ordering, tester/coder/auditor tasks, checks, entrypoint registration and archival.
 
 - If approval is missing or invalid, request human approval or return to design as appropriate.

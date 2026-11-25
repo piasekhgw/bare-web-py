@@ -6,26 +6,26 @@ the prompts state the rules but are not the security boundary.
 """
 
 import json
+from collections.abc import Mapping
 
-from bare.graph import Architecture, Module
+from bare.graph import Capability, Module
 from bare.specs import Spec
 
 RESULT_FILE = ".bare/result.json"
-_SYMBOL_KINDS = {"routes": "aggregated FastAPI router", "scheduled_jobs": "scheduled job"}
 
 COMMON = """\
 You work on module `{module}` ({type}) of change `{change}` in an isolated workspace of a bare-py
 application. Read AGENTS.md (the architecture, contract and quality rules) first. You have fresh context:
 use only what this task gives you and what is in the workspace.
 
-Module node (openspec/changes/{change}/architecture.json):
+Module node (openspec/changes/{change}/dependencies.json):
 {node}
 
 Effective approved spec of {module} (main spec with the change's delta specs applied):
 {spec}
 
-Direct dependencies and their public contracts (import exactly these public symbols; their specs are in
-openspec/specs/<id>/spec.md and openspec/changes/{change}/specs/<id>/spec.md):
+Effective approved OpenSpec of each direct dependency, including its public contracts:
+Import only public symbols from these capabilities as listed in their package __all__.
 {dependencies}
 
 Approved specs, the graph, design.md and the code of other modules are READ-ONLY. Never run
@@ -41,7 +41,8 @@ ROLE: tester. You may write only tests/{module}/**.
 2. Derive the tests from the spec and the dependency contracts, not from existing code. Cover edge cases,
    failures, invariants, authorization/ownership, CSRF and rate limits where the spec defines them; give each
    scenario several cases (parametrize) so that code written for a single example fails.
-3. Test through the public contract (exports, entrypoints, HTTP routes), not private internals.
+3. Write contract tests for the public API and entrypoints specified for {module}. Use the approved
+   specifications of the direct dependencies to test interactions through their public APIs.
 {existing}4. The spec tests must reach 100% branch coverage of app/{module}/ once the code is correct.
 5. Check the tests are valid (`uv run ruff check tests/{module}`) and run them
    (`uv run pytest tests/{module} -q`): where the code does not exist yet, they should fail.
@@ -90,7 +91,9 @@ ROLE: independent auditor. You are READ-ONLY: do not change any file except {res
    or branches, data reachable across owners, state changes without CSRF or access checks, secrets in logs,
    mail or session, network calls, imports beyond the declared contracts, ORM models outside
    capabilities/database, background jobs registered as entrypoints, architecture or security violations.
-4. Verdict: "rejected" if anything is not_met, has no_evidence or is an unresolved finding; else "accepted".
+4. Compare all public exports and registered entrypoints with the approved OpenSpec contract. Report
+   missing or extra public API and entrypoints, and any use of a dependency that violates its contract.
+5. Verdict: "rejected" if anything is not_met, has no_evidence or is an unresolved finding; else "accepted".
 
 Write {result} as JSON:
 {{"verdict": "accepted" | "rejected",
@@ -102,9 +105,9 @@ Write {result} as JSON:
 
 
 def render_spec(spec: Spec | None) -> str:
-    if spec is None or not spec.requirements:
-        return "(no requirements)"
-    parts: list[str] = []
+    if spec is None:
+        return "(no specification)"
+    parts = [f"## Purpose\n{spec.purpose}\n"] if spec.purpose else []
     for requirement in spec.requirements:
         parts.append(f"### Requirement: {requirement.name}\n{requirement.text}\n")
         for scenario in requirement.scenarios:
@@ -112,25 +115,15 @@ def render_spec(spec: Spec | None) -> str:
     return "\n".join(parts)
 
 
-def _dependencies(graph: Architecture, module: Module) -> str:
-    if not module.dependencies:
-        return "(none)"
-    modules = graph.modules
-    return "\n".join(
-        f"- {dependency.module_id}: {modules[dependency.module_id].description} "
-        f"Imports: {', '.join(dependency.imports)}"
-        for dependency in module.dependencies
-    )
-
-
-def _common(change: str, graph: Architecture, module: Module, spec: Spec | None) -> str:
+def _common(change: str, module: Module, specs: Mapping[str, Spec]) -> str:
+    dependencies = [f"--- {id} ---\n{render_spec(specs[id])}" for id in module.dependency_ids]
     return COMMON.format(
         module=module.id,
         type=module.type,
         change=change,
         node=json.dumps(module.to_json(), indent=2),
-        spec=render_spec(spec),
-        dependencies=_dependencies(graph, module),
+        spec=render_spec(specs.get(module.id)),
+        dependencies="\n".join(dependencies) or "(none)",
     )
 
 
@@ -139,10 +132,10 @@ def _feedback(feedback: str | None) -> str:
 
 
 def tester(
-    change: str, graph: Architecture, module: Module, spec: Spec | None, *, has_tests: bool, feedback: str | None = None
+    change: str, module: Module, specs: Mapping[str, Spec], *, has_tests: bool, feedback: str | None = None
 ) -> str:
     return (
-        _common(change, graph, module, spec)
+        _common(change, module, specs)
         + "\n"
         + TESTER.format(
             module=module.id,
@@ -153,30 +146,19 @@ def tester(
     )
 
 
-def coder(change: str, graph: Architecture, module: Module, spec: Spec | None, *, feedback: str | None = None) -> str:
-    if module.type == "capability":
-        contract = f"export exactly {', '.join(module.exports)} from app/{module.id}/__init__.py"
-        structure = (
-            f"app/{module.id}/__init__.py exposes the whole public API and lists exactly the exports in a literal "
-            "__all__; the internal layout is free."
-        )
+def coder(change: str, module: Module, specs: Mapping[str, Spec], *, feedback: str | None = None) -> str:
+    if isinstance(module, Capability):
+        contract = "implement the public API specified in its effective OpenSpec"
+        structure = f"expose that API in {module.code_dir}/__init__.py and list it in a literal __all__."
     else:
-        symbols = ", ".join(f"{entrypoint.symbol} ({entrypoint.type})" for entrypoint in module.entrypoints)
-        contract = f"define the entrypoints {symbols} (bare registers them)"
-        directories = sorted({entrypoint.directory for entrypoint in module.entrypoints})
+        contract = "implement the entrypoints specified in its effective OpenSpec"
         structure = (
-            f"use directories, no flat files next to __init__.py in app/{module.id}/ (routes/, scheduled_jobs/, "
-            "background_jobs/, services/, schemas/, views/, dependencies/; create only what is needed). "
-            + "; ".join(
-                f"app/{module.id}/{directory}/__init__.py defines each {_SYMBOL_KINDS[directory]} "
-                f"({', '.join(module.entrypoint_symbols(directory))}) "
-                "and lists exactly those in a literal __all__"
-                for directory in directories
-            )
-            + "."
+            "use directories, with no flat files next to the feature's __init__.py. "
+            "Expose the FastAPI routers and scheduled jobs through literal __all__ lists in "
+            "routes/__init__.py and scheduled_jobs/__init__.py as applicable. Bare registers those exports."
         )
     return (
-        _common(change, graph, module, spec)
+        _common(change, module, specs)
         + "\n"
         + CODER.format(
             module=module.id,
@@ -190,9 +172,5 @@ def coder(change: str, graph: Architecture, module: Module, spec: Spec | None, *
     )
 
 
-def auditor(change: str, graph: Architecture, module: Module, spec: Spec | None) -> str:
-    return (
-        _common(change, graph, module, spec)
-        + "\n"
-        + AUDITOR.format(module=module.id, change=change, result=RESULT_FILE)
-    )
+def auditor(change: str, module: Module, specs: Mapping[str, Spec]) -> str:
+    return _common(change, module, specs) + "\n" + AUDITOR.format(module=module.id, change=change, result=RESULT_FILE)

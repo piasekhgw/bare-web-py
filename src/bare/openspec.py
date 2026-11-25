@@ -63,6 +63,7 @@ class OpenSpec:
             f"{item['id']}: {issue['level']} {issue.get('path') or ''}: {issue['message']}".replace(" :", ":")
             for item in data.get("items", [])
             for issue in item.get("issues", [])
+            if issue["level"] != "INFO"
         ] or [f"{item['id']}: invalid" for item in data.get("items", []) if not item.get("valid")]
 
     def validate_specs(self) -> list[str]:

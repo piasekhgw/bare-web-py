@@ -7,7 +7,7 @@ Shared look of every page: the HTML document layout, the not-found page and wire
 ## Requirements
 
 ### Requirement: Layout
-`layout(title=...)[children]` SHALL render an HTML5 document titled `<title> · <APP_NAME>` that links `/static/app.css`, loads htmx and its SSE extension from the jsDelivr CDN pinned to exact versions with Subresource Integrity, boosts navigation in its main element and contains no inline scripts or styles.
+`APP_NAME` SHALL be the configured application name as a string. `layout(title=...)[children]` SHALL render an HTML5 document titled `<title> · <APP_NAME>` that links `/static/app.css`, loads htmx and its SSE extension from the jsDelivr CDN pinned to exact versions with Subresource Integrity, boosts navigation in its main element and contains no inline scripts or styles.
 
 #### Scenario: Document shell
 - **WHEN** the layout is rendered with a title and children

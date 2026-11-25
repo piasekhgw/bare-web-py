@@ -105,6 +105,21 @@ def test_reads_the_openspec_json(tmp_path):
     assert calls[0] == ["--version"]
 
 
+def test_openspec_accepts_an_informational_note_for_a_graph_only_change(tmp_path):
+    validation = {
+        "items": [
+            {
+                "id": "rewire",
+                "valid": True,
+                "issues": [{"level": "INFO", "path": "file", "message": "skip_specs is set"}],
+            }
+        ]
+    }
+    run, _ = fake_cli({"--version": (0, "2.1.1"), "validate rewire": (0, json.dumps(validation))})
+
+    assert OpenSpec(tmp_path, run=run).validate_change("rewire") == []
+
+
 def test_requires_the_pinned_version(tmp_path):
     run, _ = fake_cli({"--version": (0, "1.0.0\n")})
 

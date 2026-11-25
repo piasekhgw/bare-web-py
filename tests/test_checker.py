@@ -12,7 +12,7 @@ from bare import graph as graphs
 def test_runs_every_step_of_a_module(project):
     calls = []
     out = io.StringIO()
-    graph = graphs.load(project / "openspec" / "architecture.json")
+    graph = graphs.load(project / "openspec" / "dependencies.json")
 
     def runner(command, cwd, env):
         calls.append(command)
@@ -40,7 +40,7 @@ def test_runs_every_step_of_a_module(project):
 
 def test_the_whole_project_adds_the_dependency_audit(project):
     calls = []
-    graph = graphs.load(project / "openspec" / "architecture.json")
+    graph = graphs.load(project / "openspec" / "dependencies.json")
 
     result = checker.run(project, graph, None, specs=None, out=io.StringIO(), runner=lambda c, *_: calls.append(c) or 0)
 
@@ -54,7 +54,7 @@ def test_architecture_problems_fail_the_check(project):
     (project / "app" / "features" / "home" / "services" / "extra.py").write_text(
         "from app.config import get_settings\n"
     )
-    graph = graphs.load(project / "openspec" / "architecture.json")
+    graph = graphs.load(project / "openspec" / "dependencies.json")
 
     result = checker.run(project, graph, "features/home", specs=None, out=io.StringIO(), runner=lambda *_: 0)
 

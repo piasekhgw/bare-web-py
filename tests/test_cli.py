@@ -111,12 +111,12 @@ def test_design_validates_and_reports_the_plan(about_project):
 
 
 def test_design_reports_errors(about_project):
-    (about_project / "openspec" / "changes" / "add-about" / "architecture.json").write_text("{")
+    (about_project / "openspec" / "changes" / "add-about" / "dependencies.json").write_text("{")
 
     status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
 
     assert status == errors.CHECK_FAILED
-    assert any("architecture.json: invalid JSON" in error for error in json.loads(out)["errors"])
+    assert any("dependencies.json: invalid JSON" in error for error in json.loads(out)["errors"])
 
 
 def test_design_outside_an_application(tmp_path):
@@ -208,53 +208,48 @@ def test_check_against_a_change(about_project):
 
 
 def test_design_exposes_generated_schema_without_a_project(tmp_path):
-    from bare.graph import Architecture
+    from bare.graph import DependencyGraph
 
     status, out, _ = run_cli("design", "--schema", cwd=tmp_path)
     assert status == errors.OK
-    assert json.loads(out) == Architecture.model_json_schema()
-    assert set(json.loads(out)["$defs"]) == {
-        "Capability",
-        "Dependency",
-        "Feature",
-        "HttpRoute",
-        "ScheduledJob",
-        "WebSocketRoute",
-    }
+    assert json.loads(out) == DependencyGraph.model_json_schema()
+    assert set(json.loads(out)["$defs"]) == {"Capability", "Feature"}
+    for module in json.loads(out)["$defs"].values():
+        assert set(module["properties"]) == {"name", "dependencies"}
     status, out, _ = run_cli("design", "--schema", "--json", cwd=tmp_path)
     assert status == errors.OK
-    assert json.loads(out)["schema"] == Architecture.model_json_schema()
+    assert json.loads(out)["schema"] == DependencyGraph.model_json_schema()
 
 
 def test_design_submits_and_serializes_a_target(about_project):
     from bare.graph import load
 
-    graph = about_project / "openspec" / "changes" / "add-about" / "architecture.json"
-    current = about_project / "openspec" / "architecture.json"
+    graph = about_project / "openspec" / "changes" / "add-about" / "dependencies.json"
+    current = about_project / "openspec" / "dependencies.json"
     baseline = current.read_bytes()
     data = json.loads(graph.read_text())
     graph.unlink()
     candidate = about_project / "candidate.json"
     candidate.write_text(json.dumps(data))
-    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+    status, out, _ = run_cli("design", "add-about", "--dependencies", "candidate.json", "--json", cwd=about_project)
 
     assert status == errors.OK
     assert json.loads(out)["graph"] == data
     assert graph.read_text() == load(graph).dumps()
     assert current.read_bytes() == baseline
 
-    data["features"][0]["dependencies"][0]["imports"] = ["missing"]
+    data["features"][0]["dependencies"] = ["missing"]
     candidate.write_text(json.dumps(data))
     original = graph.read_bytes()
-    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+    status, out, _ = run_cli("design", "add-about", "--dependencies", "candidate.json", "--json", cwd=about_project)
 
     assert status == errors.CHECK_FAILED
-    assert any("'missing' is not a public export" in error for error in json.loads(out)["errors"])
+    assert any("unknown capability dependency capabilities/missing" in error for error in json.loads(out)["errors"])
     assert graph.read_bytes() == original
 
     data["features"].pop(0)
     candidate.write_text(json.dumps(data))
-    status, out, _ = run_cli("design", "add-about", "--architecture", "candidate.json", "--json", cwd=about_project)
+    status, out, _ = run_cli("design", "add-about", "--dependencies", "candidate.json", "--json", cwd=about_project)
 
     assert status == errors.CHECK_FAILED
     assert any("is not the ID of a module" in error for error in json.loads(out)["errors"])

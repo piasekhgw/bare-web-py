@@ -82,16 +82,21 @@ def test_implements_levels_then_features_and_finalizes(about_project):
         ("features/about", "auditor"),
     ]
     assert result["archived"] is True
-    assert "about_router" not in registrations["capabilities/greeting"]
-    assert "from app.features.about.routes import router as about_router" in registrations["features/about"]
+    assert '"about"' not in registrations["capabilities/greeting"]
+    assert 'developing="about"' in registrations["features/about"]
     assert openspec.archived == ["add-about"]
     root = about_project
     assert (root / "app" / "capabilities" / "greeting" / "__init__.py").is_file()
     assert (root / "tests" / "features" / "about" / "test_about.py").is_file()
-    assert (
-        "from app.features.about.routes import router as about_router" in (root / "app" / "entrypoints.py").read_text()
-    )
-    assert "features/about" in load(root / "openspec" / "architecture.json").modules
+    registration = (root / "app" / "entrypoints.py").read_text()
+    assert '"about"' in registration
+    assert "developing=" not in registration
+    for task in runner.tasks[-3:]:
+        assert "About page" in task.prompt
+        assert "Greeting text" in task.prompt
+        assert "Subresource Integrity" in task.prompt
+        assert "STARTTLS" not in task.prompt
+    assert "features/about" in load(root / "openspec" / "dependencies.json").modules
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()
     git = Git(root)
@@ -109,6 +114,27 @@ def test_requires_approval(about_project):
     with pytest.raises(ApprovalError, match="not approved"):
         implement.run("add-about")
     assert runner.tasks == []
+
+
+def test_removed_feature_disappears_from_the_final_registry(about_project):
+    project = Project(about_project)
+    target_path = project.change_graph_path("add-about")
+    target = load(target_path)
+    target.features[:] = [feature for feature in target.features if feature.name != "home"]
+    target_path.write_text(target.dumps())
+    spec = project.change_dir("add-about") / "specs/features/home/spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("## REMOVED Requirements\n\n### Requirement: Home page\n**Reason**: Retired.\n")
+    Git(about_project).commit_all("Also remove home")
+    approve(about_project)
+
+    implement, _ = implementation(about_project, good)
+    result = implement.run("add-about")
+
+    assert result["archived"]
+    assert result["plan"]["removed"] == ["features/home"]
+    assert '"home"' not in (about_project / "app/entrypoints.py").read_text()
+    assert not (about_project / "app/features/home").exists()
 
 
 def test_requires_the_approved_baseline(about_project):

@@ -20,7 +20,7 @@ class Project:
 
     @property
     def graph_path(self) -> Path:
-        return self.openspec_dir / "architecture.json"
+        return self.openspec_dir / "dependencies.json"
 
     @property
     def specs_dir(self) -> Path:
@@ -35,11 +35,11 @@ class Project:
         return self.openspec_dir / "changes" / change_id
 
     def change_graph_path(self, change_id: str) -> Path:
-        return self.change_dir(change_id) / "architecture.json"
+        return self.change_dir(change_id) / "dependencies.json"
 
     def require(self) -> "Project":
         if not (self.graph_path.is_file() and (self.root / "app" / "main.py").is_file()):
-            raise UsageError(f"{self.root} is not a bare-py application (no openspec/architecture.json, app/main.py)")
+            raise UsageError(f"{self.root} is not a bare-py application (no openspec/dependencies.json, app/main.py)")
         return self
 
     def require_change(self, change_id: str) -> Path:
@@ -58,8 +58,8 @@ class Project:
 
 
 def find_project(start: Path) -> Project:
-    """The application containing `start` (the nearest directory with openspec/architecture.json)."""
+    """The application containing `start` (the nearest directory with openspec/dependencies.json)."""
     for directory in [start, *start.parents]:
-        if (directory / "openspec" / "architecture.json").is_file():
+        if (directory / "openspec" / "dependencies.json").is_file():
             return Project(directory).require()
-    raise UsageError(f"{start} is not inside a bare-py application (no openspec/architecture.json)")
+    raise UsageError(f"{start} is not inside a bare-py application (no openspec/dependencies.json)")

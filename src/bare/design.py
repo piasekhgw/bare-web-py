@@ -7,7 +7,7 @@ from typing import Any
 from bare import graph as graphs
 from bare import specs as spec_tools
 from bare.errors import ValidationError
-from bare.graph import Architecture, Plan
+from bare.graph import DependencyGraph, Plan
 from bare.openspec import OpenSpec
 from bare.project import Project
 from bare.specs import Delta, Spec
@@ -16,8 +16,8 @@ from bare.specs import Delta, Spec
 @dataclass(frozen=True)
 class Design:
     change_id: str
-    current: Architecture
-    target: Architecture
+    current: DependencyGraph
+    target: DependencyGraph
     deltas: list[Delta]
     specs: dict[str, Spec]
     plan: Plan
@@ -27,7 +27,7 @@ def context(project: Project) -> dict[str, Any]:
     """What a designer reads first: the rules, the committed graph and the specs."""
     data: dict[str, Any] = {
         "rules": "AGENTS.md",
-        "graph": "openspec/architecture.json",
+        "graph": "openspec/dependencies.json",
         "specs_dir": "openspec/specs",
         "changes": project.change_ids(),
     }
@@ -36,11 +36,11 @@ def context(project: Project) -> dict[str, Any]:
     except ValidationError as error:
         data["graph_errors"] = [str(error), *error.details]
     else:
-        data["architecture"] = current.to_json()
+        data["dependencies"] = current.to_json()
     return data
 
 
-def validate(project: Project, openspec: OpenSpec, change_id: str, *, target: Architecture | None = None) -> Design:
+def validate(project: Project, openspec: OpenSpec, change_id: str, *, target: DependencyGraph | None = None) -> Design:
     """The validated design; raises ValidationError listing every problem found."""
     project.require_change(change_id)
     current = graphs.load(project.graph_path)

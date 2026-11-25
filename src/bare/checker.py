@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TextIO
 
 from bare import architecture
-from bare.graph import Architecture
+from bare.graph import DependencyGraph
 from bare.specs import Spec
 
 Runner = Callable[[list[str], Path, Mapping[str, str] | None], int]
@@ -74,7 +74,7 @@ class Result:
 
 def run(
     root: Path,
-    graph: Architecture,
+    graph: DependencyGraph,
     module: str | None,
     *,
     specs: dict[str, Spec] | None,

@@ -2,12 +2,11 @@
 
 1. Verify the design, the human approval and the baseline (HEAD is the
    approved revision, or the revision a previous run of this change left).
-2. Add the change's new packages centrally (`uv add`).
-3. Capabilities by topological level, the tasks of a level in parallel;
+2. Capabilities by topological level, the tasks of a level in parallel;
    advance only when every module of the level passed.
-4. Affected features in parallel.
-5. Recheck the unchanged dependents of affected modules.
-6. Finalize: register entrypoints, remove deleted modules, write the graph,
+3. Affected features in parallel.
+4. Recheck the unchanged dependents of affected modules.
+5. Finalize: register entrypoints, remove deleted modules, write the graph,
    check the whole project, archive the change with OpenSpec, merge.
 
 Each module runs fresh-context tester, coder and auditor tasks in its own git
@@ -35,7 +34,7 @@ from bare.design import Design
 from bare.design import validate as validate_design
 from bare.errors import ApprovalError, ImplementationError, ToolError
 from bare.git import Git
-from bare.graph import Feature, Module
+from bare.graph import Module
 from bare.openspec import OpenSpec
 from bare.project import Project
 from bare.runner import Runners, Task, TaskResult
@@ -50,7 +49,6 @@ class State:
     change: str
     baseline: str
     head: str
-    packages: bool = False
     modules: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
 
     def done(self, module: str) -> bool:
@@ -104,8 +102,6 @@ class Implementation:
         approval = self.approvals.verify(change_id)
         state = self._start(change_id, approval.baseline)
         self._log(f"Implementing {change_id} from {state.baseline[:12]}")
-        if design.plan.packages and not state.packages:
-            self._add_packages(design, state)
         self._ensure_environment()
         for number, level in enumerate(design.plan.levels):
             if not level:
@@ -212,16 +208,14 @@ class Implementation:
             return Outcome(module_id, "failed", f"{type(error).__name__}: {error}")
 
     def _module_tasks(self, design: Design, module: Module, workspace: Workspace, base: str) -> Outcome:
-        change, spec = design.change_id, design.specs.get(module.id)
+        change = design.change_id
         has_tests = (self.project.root / module.tests_dir).is_dir()
         feedback: str | None = None
         tests_feedback: str | None = None
         commit = base
         for attempt in range(1, self.max_attempts + 1):
             if attempt == 1 or tests_feedback:
-                prompt = prompts.tester(
-                    change, design.target, module, spec, has_tests=has_tests, feedback=tests_feedback
-                )
+                prompt = prompts.tester(change, module, design.specs, has_tests=has_tests, feedback=tests_feedback)
                 result, commit, problem = self._task(workspace, "tester", module, prompt, commit, attempt)
                 if problem:
                     tests_feedback = problem
@@ -234,7 +228,7 @@ class Implementation:
                 ):
                     tests_feedback = "The spec tests pass without the module's implementation: they prove nothing."
                     continue
-            prompt = prompts.coder(change, design.target, module, spec, feedback=feedback)
+            prompt = prompts.coder(change, module, design.specs, feedback=feedback)
             result, commit, problem = self._task(workspace, "coder", module, prompt, commit, attempt)
             if problem:
                 feedback = problem
@@ -253,7 +247,7 @@ class Implementation:
             if not checks.passed:
                 feedback = f"`bare check {module.id}` failed: {', '.join(checks.failed)}\n{checks.output}"
                 continue
-            prompt = prompts.auditor(change, design.target, module, spec)
+            prompt = prompts.auditor(change, module, design.specs)
             result, _, problem = self._task(workspace, "auditor", module, prompt, commit, attempt)
             if problem:
                 feedback = problem
@@ -290,17 +284,14 @@ class Implementation:
 
     @staticmethod
     def _write_registration(root: Path, design: Design, state: State, extra: str | None = None) -> None:
-        """app/entrypoints.py during the change: implemented features (and `extra`) with their
-        target entrypoints, the others as before the change (removals happen at finalization)."""
-        current = {feature.id: feature for feature in design.current.features}
-        target = {feature.id: feature for feature in design.target.features}
-        features: list[Feature] = []
-        for id in current.keys() | target.keys():
-            if id in target and (id == extra or state.done(id)):
-                features.append(target[id])
-            elif id in current:
-                features.append(current[id])
-        (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(features))
+        """Retain current features until finalization and expose additions as they are implemented."""
+        features = {feature.id: feature for feature in design.current.features}
+        for feature in design.target.features:
+            if feature.id == extra or state.done(feature.id):
+                features[feature.id] = feature
+        developing = features[extra].name if extra is not None else None
+        source = architecture.entrypoints_source(features.values(), developing=developing)
+        (root / "app" / "entrypoints.py").write_text(source)
 
     # -- checks ----------------------------------------------------------------
 
@@ -341,7 +332,7 @@ class Implementation:
             for directory in (f"app/{id}", f"tests/{id}"):
                 shutil.rmtree(root / directory, ignore_errors=True)
         (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(design.target.features))
-        (root / "openspec" / "architecture.json").write_text(design.target.dumps())
+        Project(root).graph_path.write_text(design.target.dumps(), encoding="utf-8")
         result = self._check(root, design, None, self._log_path(design.change_id, "finalize", "check"))
         if not result.passed:
             raise ImplementationError("the whole-project check failed at finalization", details=result.failed)
@@ -355,15 +346,6 @@ class Implementation:
         return True
 
     # -- environment ------------------------------------------------------------
-
-    def _add_packages(self, design: Design, state: State) -> None:
-        self._log(f"== packages: {', '.join(design.plan.packages)}")
-        if self._command(["uv", "add", *design.plan.packages], None) != 0:
-            raise ToolError("uv add failed", details=design.plan.packages)
-        self.git.commit_all(f"bare: add packages for {design.change_id}")
-        state.packages = True
-        state.head = self.git.head()
-        self._save_state(state)
 
     def _ensure_environment(self) -> None:
         if self._command(["uv", "sync"], None) != 0:
@@ -424,7 +406,6 @@ class Implementation:
                     "change": state.change,
                     "baseline": state.baseline,
                     "head": state.head,
-                    "packages": state.packages,
                     "modules": state.modules,
                 },
                 indent=2,

@@ -102,12 +102,12 @@ class CLI:
         if args.schema:
             if args.change_id is not None:
                 raise UsageError("--schema does not take a change ID")
-            schema = graphs.Architecture.model_json_schema()
+            schema = graphs.DependencyGraph.model_json_schema()
             if not self.json:
                 self._puts(json.dumps(schema, indent=2))
             return {"schema": schema}, errors.OK
-        if args.architecture is not None and args.change_id is None:
-            raise UsageError("--architecture requires a change ID")
+        if args.dependencies is not None and args.change_id is None:
+            raise UsageError("--dependencies requires a change ID")
         project = find_project(self.cwd)
         context = designs.context(project)
         if args.change_id is None:
@@ -115,13 +115,13 @@ class CLI:
                 self._puts(json.dumps(context, indent=2))
             return {"context": context}, errors.OK
         target = None
-        if args.architecture is not None:
+        if args.dependencies is not None:
             project.require_change(args.change_id)
-            source = args.architecture
+            source = args.dependencies
             try:
                 submitted = sys.stdin.read() if source == "-" else (self.cwd / source).read_text(encoding="utf-8")
             except (OSError, UnicodeError) as error:
-                raise ValidationError(f"cannot read architecture from {source}: {error}") from None
+                raise ValidationError(f"cannot read dependency graph from {source}: {error}") from None
             target = graphs.parse(submitted, source="stdin" if source == "-" else source)
         design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
         if target is not None:
@@ -206,7 +206,7 @@ class CLI:
 
     def _print_plan(self, change_id: str, plan: dict[str, Any], approval: dict[str, Any] | None) -> None:
         lines = [f"Change {change_id} is valid."]
-        for key in ("added", "changed", "removed", "recheck", "packages"):
+        for key in ("added", "changed", "removed", "recheck"):
             if plan[key]:
                 lines.append(f"  {key}: {', '.join(plan[key])}")
         for level in plan["levels"]:
@@ -258,8 +258,10 @@ def _parser() -> argparse.ArgumentParser:
     design = command("design", "design context; with a change id: validate the change and print its plan")
     design.add_argument("change_id", nargs="?")
     design_input = design.add_mutually_exclusive_group()
-    design_input.add_argument("--schema", action="store_true", help="print the architecture JSON Schema")
-    design_input.add_argument("--architecture", metavar="FILE", help="submit a target architecture (use - for stdin)")
+    design_input.add_argument("--schema", action="store_true", help="print the dependency graph JSON Schema")
+    design_input.add_argument(
+        "--dependencies", metavar="FILE", help="submit a target dependency graph (use - for stdin)"
+    )
 
     approve = command("approve", "a human approves a validated change (interactive terminal only)")
     approve.add_argument("change_id")

@@ -8,7 +8,7 @@ so agents with write access to the repository cannot forge it. An agent that
 can write to that directory could; keep agents' write permissions away from it.
 
 Approved inputs: the change directory (except tasks.md, whose task progress
-does not matter), openspec/architecture.json and openspec/specs/. Any change
+does not matter), openspec/dependencies.json and openspec/specs/. Any change
 to them invalidates the approval.
 """
 
@@ -57,7 +57,7 @@ def approved_inputs(project: Project, change_id: str) -> dict[str, str]:
 def is_approved_input(path: str, change_id: str) -> bool:
     change = f"openspec/changes/{change_id}/"
     return (
-        path == "openspec/architecture.json"
+        path == "openspec/dependencies.json"
         or path.startswith("openspec/specs/")
         or (path.startswith(change) and Path(path).name not in UNAPPROVED_FILES)
     )

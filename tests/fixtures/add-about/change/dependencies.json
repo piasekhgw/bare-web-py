@@ -1,0 +1,39 @@
+{
+  "capabilities": [
+    {
+      "name": "database",
+      "dependencies": []
+    },
+    {
+      "name": "greeting",
+      "dependencies": []
+    },
+    {
+      "name": "mail",
+      "dependencies": []
+    },
+    {
+      "name": "security",
+      "dependencies": []
+    },
+    {
+      "name": "ui",
+      "dependencies": []
+    }
+  ],
+  "features": [
+    {
+      "name": "about",
+      "dependencies": [
+        "greeting",
+        "ui"
+      ]
+    },
+    {
+      "name": "home",
+      "dependencies": [
+        "ui"
+      ]
+    }
+  ]
+}

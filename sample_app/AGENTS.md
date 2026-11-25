@@ -9,7 +9,7 @@ Exactly two module types form a DAG. An edge `A -> B` means A depends on B.
 - **Feature:** independently triggered functionality with at least one entrypoint: `route` (HTTP, including webhooks, or WebSocket) or `scheduled_job` (initiated by a schedule). Multiple entrypoints are allowed. Features may depend on capabilities or none, never other features.
 - **Capability:** coherent public contract used by features or other capabilities. Capabilities may depend only on other capabilities. Exports may be functions, classes, types, ORM models or components. No mandatory `api.py`, service/repository layer or internal file layout.
 
-Declare each direct dependency by capability name and list the public symbols the module imports from it. Transitive dependencies grant no import access. Depend on standalone public symbols such as functions and classes. Document class methods and ORM fields in OpenSpec. Standard-library and third-party imports are allowed. No event bus, publish/subscribe, event consumers or hidden inter-module communication.
+Declare each direct dependency by capability name. A consumer may use any symbol listed in the dependency's package `__all__`. Transitive dependencies grant no import access. Document public symbols, including relevant class methods and ORM fields, in OpenSpec. Standard-library and third-party imports are allowed. No event bus, publish/subscribe, event consumers or hidden inter-module communication.
 
 Background jobs are implementation details owned by the module performing the operation, not entrypoints. Task queues defer execution; they do not connect features. Specify schedules, retries, idempotency and concurrency where relevant.
 
@@ -36,17 +36,17 @@ tests/
   capabilities/<name>/
 openspec/
   config.yaml
-  architecture.json                 # committed DAG
+  dependencies.json                 # committed DAG
   specs/features/<name>/spec.md
   specs/capabilities/<name>/spec.md
   changes/<change-id>/
-    architecture.json               # complete target DAG
+    dependencies.json               # complete target DAG
     specs/                          # delta specs, matching paths
 ```
 
-Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The manifest records feature and capability names and responsibilities, symbol dependencies, capability exports, and feature entrypoints. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --architecture <file>`. The CLI derives module dependencies and implementation levels from the symbol declarations.
+Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph lists features and capabilities and their direct dependencies. Record those dependencies only in the graph. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --dependencies <file>`. The CLI derives module dependencies and implementation levels from the declared module dependencies.
 
-Specs define observable behavior, errors, invariants, security and acceptance scenarios. Public contracts specify signatures/types, pre/postconditions, side effects and concurrency/transaction semantics as applicable; database contracts include model fields and constraints. Preserve interface details in main specs and/or the committed manifest after archival. Keep rationale in OpenSpec `design.md`; do not prescribe private details unnecessarily.
+OpenSpec defines module responsibilities, each public export and entrypoint, observable behavior, errors, invariants, security and acceptance scenarios. Public contracts specify signatures/types, pre/postconditions, side effects and concurrency/transaction semantics as applicable; database contracts include model fields and constraints. Preserve contracts in main OpenSpec specs after archival. Keep rationale in OpenSpec `design.md`; do not prescribe private details unnecessarily.
 
 ## Workflow
 
@@ -54,7 +54,7 @@ Use `bare-design` and `bare-implement`. In `design`, change specifications and g
 
 ## Quality
 
-`bare check` verifies that the cross-module imports in each module's source match its declared symbols and that capability exports match the graph and literal `__all__`. It also checks entrypoint registration and structural contracts.
+`bare check` verifies that modules and their tests import only public exports of declared direct dependencies and that the literal `__all__` declarations are valid. It also checks feature registration and package structure. Tests and independent audit verify that the implemented public API, entrypoints and behavior match OpenSpec.
 
 Require ruff, `pyright --strict`, all spec-derived tests, 100% branch coverage from spec tests, vulture, Bandit, Semgrep (`p/fastapi`) and `uv audit`. Tests must trace requirements/scenarios and cover edge cases, failures, invariants, cross-module contracts and application bootstrap. Test authorization, ownership, CSRF and rate limits where relevant; scanners alone are insufficient. Mutation testing is not required. Independent audit covers behavior static checks cannot prove; unresolved findings block completion.
 
@@ -80,10 +80,10 @@ Additional descriptive directories are allowed.
 Every feature MUST define at least one entrypoint
 in `routes/` or `scheduled_jobs/`.
 
-`routes/__init__.py` exposes the aggregated FastAPI
-router. Describe each HTTP or WebSocket route separately in the manifest.
-Routes use the package's `router` symbol by default. `scheduled_jobs/__init__.py` explicitly
-exports all scheduled jobs.
+List each exported `APIRouter` in `routes/__init__.py`'s literal `__all__`.
+List jobs in `scheduled_jobs/__init__.py`'s literal `__all__`. Bare generates
+the feature registry, and the application loads the listed routers and jobs.
+Specify routes, protocols and job schedules in OpenSpec.
 
 Background jobs are not entrypoints.
 
@@ -98,7 +98,7 @@ Other modules may import only these exported symbols,
 directly from the capability package.
 
 The exported symbols MUST match the approved
-architecture manifest.
+OpenSpec contract.
 
 Direct imports from another capability's internal
 files or subpackages are prohibited.

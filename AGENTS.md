@@ -11,8 +11,8 @@
 ## CLI and integration
 
 - `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec and install skills for the selected coding agents.
-- `bare design --schema`: output the JSON Schema generated from the strict Pydantic architecture models.
-- `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan. Use `--architecture <file>` to submit target JSON for validation and CLI serialization.
+- `bare design --schema`: output the JSON Schema generated from the strict Pydantic dependency graph models.
+- `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan. Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
 - `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization.
 - `bare check [module]`: rerun deterministic checks independently.
 
@@ -26,19 +26,19 @@ Use native OpenSpec Markdown, delta specs, validation and archive. Pin a version
 
 ## Implementation workflow
 
-Validate the complete target graph against the application rules. Derive the module DAG and topological levels from public symbol dependencies with `graphlib`. Check actual cross-module imports and exports during implementation. Derive affected modules and execution levels from approved changes; reuse unchanged verified modules and recheck affected transitive dependents. No fixed architectural layers.
+Validate the complete target graph against the application rules. Derive the module DAG and topological levels from direct module dependencies with `graphlib`. Check actual cross-module imports and exports during implementation. Derive affected modules and execution levels from approved changes; reuse unchanged verified modules and recheck affected transitive dependents. No fixed architectural layers.
 
 Approval is the only manual gate, not a third phase. Hash the approved specs, design, target graph/contracts and baseline revision/input snapshot. Require actual human authorization outside agent write permissions; material changes invalidate approval, task progress metadata does not. Verify approval and baseline before implementation and protect approved inputs throughout.
 
 1. Implement capabilities by topological level: level 0 has no dependencies; each other level is one above the highest dependency level. Run independent tasks in parallel; advance only after the level passes checks.
 2. Implement affected features in parallel after the capability phase completes.
-3. Centrally register feature entrypoints (including removals), run whole-project checks, finalize the graph and archive via OpenSpec. Do not report success if finalization fails.
+3. Centrally generate the feature registry (including removals), run whole-project checks, finalize the graph and archive via OpenSpec. Do not report success if finalization fails.
 
 Failed prerequisites block dependent tasks. Keep minimal progress data for safe retry/resume, not additional workflow phases. Contract or requirement changes return to `design` and require renewed approval.
 
 For each module, run separate fresh-context tester, coder and auditor tasks:
 
-- Tester receives effective approved specs, dependency contracts and relevant fixtures/tests; writes traceable tests and demonstrates expected failures where practicable.
+- Tester receives the module's effective approved OpenSpec, the effective OpenSpec of its direct dependencies, and relevant fixtures/tests; writes traceable tests and demonstrates expected failures where practicable.
 - Coder receives approved specs, read-only tests and dependencies; implements only its module. Return defective tests to the tester; never weaken them to pass.
 - Run deterministic checks and integration tests, then independent read-only audit (preferably another model). Report each requirement as met/not met/no evidence with file/line references, unexpected observable behavior and architecture/security violations. Unresolved findings block completion; fix code failures in `implement`.
 

@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   A bare-py application (see AGENTS.md). Features and capabilities form a DAG
-  recorded in openspec/architecture.json. Spec paths are module IDs:
+  recorded in openspec/dependencies.json. Spec paths are module IDs:
   specs/features/<name>/spec.md and specs/capabilities/<name>/spec.md.
   Design changes with the bare-design skill and validate them with
   `bare design <change-id>`; implementation runs only through
@@ -10,8 +10,8 @@ context: |
 
 rules:
   design:
-    - Record the complete target graph in openspec/changes/<change-id>/architecture.json.
-    - Specify public contracts (signatures, types, side effects, transactions) of every changed capability.
+    - Record the complete target graph in openspec/changes/<change-id>/dependencies.json.
+    - Specify public exports, entrypoints, responsibilities and behavior in OpenSpec. Declare module dependencies in the graph only.
   specs:
     - Place delta specs at the module ID of the changed module (specs/features/<name>/spec.md or specs/capabilities/<name>/spec.md).
 
