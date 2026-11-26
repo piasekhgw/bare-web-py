@@ -106,14 +106,18 @@ def _prompt(project: Project, rules_file: Path, change_id: str, brief: str) -> s
     openspec_config = config.read_text(encoding="utf-8") if config.is_file() else ""
     return f"""Design the OpenSpec change {change_id!r} and return the complete design as structured JSON.
 
-First design the full target dependency graph. Retain unaffected modules and their edges, omit removed
-modules, and list only direct capability dependencies. Keep the graph acyclic and the public APIs small.
-Then write proposal.md, design.md, tasks.md and native OpenSpec delta specs for that graph. Use module IDs
-features/<name> and capabilities/<name>. In the specs array, each entry gives the module kind, name and
-Markdown delta. Use the existing requirement titles for modifications and removals, preserve existing
-scenarios that remain in force, and include scenarios for new behavior. State public contracts and
-entrypoints. Keep graph dependency lists in the graph. Revise the graph if writing the contracts uncovers
-a missing edge. Return both artifacts together. Produce only design artifacts.
+Design module boundaries, direct capability dependencies, public contracts and acceptance scenarios
+together. Use the requirements and scenarios to decide where behavior belongs and which dependencies
+are needed. Revisit module boundaries, dependencies or contracts wherever they conflict. Keep the graph
+acyclic, retain unaffected modules and edges, omit removed modules and keep public APIs small.
+
+Return the full target graph along with proposal.md, design.md, tasks.md and native OpenSpec delta specs.
+Use module IDs features/<name> and capabilities/<name>. In the specs array, each entry gives the module
+kind, name and Markdown delta. Use the existing requirement titles for modifications and removals.
+Preserve existing scenarios that remain in force and include scenarios for new behavior. Specify public
+exports and entrypoints in OpenSpec, and record dependency lists in the graph. Before submitting, check
+that each contract and scenario fits its module and the graph supplies the capabilities it requires.
+Produce only design artifacts.
 
 User requirements:
 {brief}

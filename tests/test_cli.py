@@ -446,8 +446,8 @@ def test_design_draft_validates_both_artifacts_before_publication(project, monke
         assert root == project
         assert designer == "copilot"
         assert model == "opus"
-        assert "First design the full target dependency graph" in prompt
-        assert "Then write proposal.md" in prompt
+        assert "public contracts and acceptance scenarios\ntogether" in prompt
+        assert "Return the full target graph along with proposal.md" in prompt
         assert "Add an about page" in prompt
         assert set(schema["required"]) == set(payload)
         return json.dumps(payload)

@@ -12,7 +12,7 @@
 
 - `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec, install skills and record the selected coding agents in `[tool.bare].tools`. Optional `--model` and role-specific flags record project defaults.
 - `bare tools add <tool>`: enable another coding-agent integration in an existing project and retain the configured runner and auditor.
-- `bare design <change-id> --draft <brief-file>`: have one designer prepare the target graph and then the OpenSpec artifacts for a new change. Validate both before publishing. Use `--designer-model <model>` to override the designer model.
+- `bare design <change-id> --draft <brief-file>`: have one designer prepare the target graph and OpenSpec artifacts together for a new change. Validate both before publishing. Use `--designer-model <model>` to override the designer model.
 - `bare design --schema`: output the JSON Schema generated from the strict Pydantic dependency graph models.
 - `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan from the current graph (`app/dependencies.json`) and draft (`app/dependencies.draft.json`). Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
 - `bare design <change-id> --generate <brief-file>`: ask the configured designer for the complete target graph with the generated JSON Schema as a native output constraint, then validate and save it. Use `--designer codex` or `--designer claude` to select a designer enabled for the project and `--model <model>` to select its model for this run.
