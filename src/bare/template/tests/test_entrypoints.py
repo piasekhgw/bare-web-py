@@ -1,3 +1,5 @@
+from importlib import invalidate_caches
+
 import pytest
 from fastapi import APIRouter
 
@@ -15,6 +17,7 @@ def test_developing_feature_loads_as_its_entrypoints_appear(tmp_path, monkeypatc
     feature = tmp_path / "registry_example"
     feature.mkdir()
     (feature / "__init__.py").write_text("")
+    invalidate_caches()
     with pytest.raises(RuntimeError, match="has no entrypoints"):
         feature_entrypoints(("registry_example",))
 
@@ -31,6 +34,7 @@ def test_developing_feature_loads_as_its_entrypoints_appear(tmp_path, monkeypatc
     scheduled.mkdir()
     (scheduled / "__init__.py").write_text("def cleanup(): ...\n__all__ = ['cleanup']\n")
 
+    invalidate_caches()
     routers, jobs = feature_entrypoints(("registry_example",), developing="registry_example")
     assert len(routers) == 2
     assert all(isinstance(router, APIRouter) for router in routers)

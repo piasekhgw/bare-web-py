@@ -190,6 +190,4 @@ def openspec(project: Path) -> FakeOpenSpec:
 
 
 def approve(root: Path, change_id: str = "add-about") -> None:
-    Approvals(Project(root)).approve(
-        change_id, is_interactive=lambda: True, prompt=lambda _: change_id, out=lambda _: None
-    )
+    Approvals(Project(root)).approve(change_id, out=lambda _: None)

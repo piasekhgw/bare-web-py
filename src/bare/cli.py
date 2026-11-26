@@ -19,17 +19,16 @@ from bare import checker, draft, errors, initializer, runner, status
 from bare import design as designs
 from bare import graph as graphs
 from bare.approval import Approvals
-from bare.errors import BareError, UsageError, ValidationError
+from bare.errors import ApprovalError, BareError, UsageError, ValidationError
 from bare.openspec import OpenSpec
 from bare.project import find_project
 from bare.scheduler import Implementation
 
-DESCRIPTION = "Spec-driven development of modular FastAPI applications: design, approve, implement."
+DESCRIPTION = "Spec-driven development of modular FastAPI applications: design and implement."
 EPILOG = """\
 workflow:
   bare design <change-id>      validate a change designed with the bare-design skill; prints its plan
-  bare approve <change-id>     a human approves the change (interactive terminal only)
-  bare implement <change-id>   tester, coder and auditor per module, checks, finalization, archive
+  bare implement <change-id>   record approval, then run or resume implementation
 """
 
 
@@ -195,21 +194,21 @@ class CLI:
             "graph": design.target.to_json(),
             "plan": plan,
             "approval": approval,
-            "next": f"bare implement {args.change_id}" if approval["approved"] else f"bare approve {args.change_id}",
+            "next": f"bare implement {args.change_id}",
         }, errors.OK
-
-    def _approve(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-        project = find_project(self.cwd)
-        design = designs.validate(project, self.openspec_factory(project.root), args.change_id)
-        self._print_plan(args.change_id, design.plan.to_json(), None)
-        approval = self.approvals_factory(project).approve(
-            args.change_id, is_interactive=self.is_interactive, prompt=self.prompt, out=self._progress
-        )
-        self._progress(f"Approved {args.change_id} at {approval.baseline[:12]}. Next: bare implement {args.change_id}")
-        return {"change": args.change_id, "baseline": approval.baseline, "files": len(approval.files)}, errors.OK
 
     def _implement(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         project = find_project(self.cwd)
+        approvals = self.approvals_factory(project)
+
+        def request_approval(design: designs.Design, reason: ApprovalError) -> None:
+            self._print_plan(design.change_id, design.plan.to_json(), None)
+            self._progress(str(reason))
+            approval = approvals.approve(design.change_id, out=self._progress)
+            self._progress(
+                f"Approved {design.change_id} for snapshot {approval.baseline[:12]}. Starting implementation."
+            )
+
         implementation = Implementation(
             project,
             openspec=self.openspec_factory(project.root),
@@ -219,7 +218,8 @@ class CLI:
                 args.runner,
                 {role: model for role in runner.ROLES if (model := getattr(args, f"{role}_model")) is not None},
             ),
-            approvals=self.approvals_factory(project),
+            approvals=approvals,
+            request_approval=request_approval,
             command_runner=self.command_runner,
             out=self._progress,
             max_attempts=args.max_attempts,
@@ -284,7 +284,7 @@ class CLI:
                 lines.append(f"Approved. Next: bare implement {change_id}")
             else:
                 lines.append(f"Not approved: {approval['reason']}")
-                lines.append(f"Next: a human reviews the change and runs `bare approve {change_id}`.")
+                lines.append(f"Next: review the change and run `bare implement {change_id}` to start implementation.")
         self._progress("\n".join(lines))
 
     def _progress(self, text: str) -> None:
@@ -344,10 +344,7 @@ def _parser() -> argparse.ArgumentParser:
     design.add_argument("--designer", choices=runner.PRESETS, help="agent CLI for design generation")
     _model_arguments(design, ("designer",), "model for design generation")
 
-    approve = command("approve", "a human approves a validated change (interactive terminal only)")
-    approve.add_argument("change_id")
-
-    implement = command("implement", "implement an approved change, or resume its previous run")
+    implement = command("implement", "record developer approval, then implement or resume the change")
     implement.add_argument("change_id")
     implement.add_argument("--runner", choices=runner.PRESETS, help="use an agent enabled for this project")
     _model_arguments(implement, runner.ROLES, "default model for tester, coder and auditor in this run")

@@ -7,7 +7,7 @@ import pytest
 
 from bare.errors import ToolError, UsageError
 from bare.graph import DependencyGraph
-from bare.runner import PRESETS, CommandRunner, Task, configured, generate_design, generate_graph
+from bare.runner import PRESETS, CommandRunner, Task, configured, generate_design, generate_graph, read_result
 from bare.workspace import outside_scope, task_database_url, write_scope
 
 AGENT = """
@@ -20,6 +20,16 @@ path.write_text(json.dumps({"status": "done", "prompt": prompt, "db": os.environ
 
 def task(tmp_path):
     return Task(role="coder", module="features/a", prompt="do it", workdir=tmp_path, env={"TEST_DATABASE_URL": "x"})
+
+
+def test_task_result_cannot_point_to_a_host_file(tmp_path):
+    agent_task = task(tmp_path / "workspace")
+    agent_task.result_path.parent.mkdir(parents=True)
+    private = tmp_path / "outside.json"
+    private.write_text('{"status": "done"}')
+    agent_task.result_path.symlink_to(private)
+
+    assert not read_result(agent_task).ok
 
 
 def test_command_runner_passes_the_prompt_as_an_argument(tmp_path):

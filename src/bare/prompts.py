@@ -29,7 +29,7 @@ Import only public symbols from these capabilities as listed in their package __
 {dependencies}
 
 Approved specs, the graph, design.md and the code of other modules are READ-ONLY. Never run
-`openspec apply`, `openspec archive` or `bare approve`.
+`openspec apply`, `openspec archive` or `bare implement`.
 """
 
 TESTER = """\

@@ -45,6 +45,7 @@ class Task:
     prompt: str
     workdir: Path
     env: Mapping[str, str] = field(default_factory=dict[str, str])
+    execute: Callable[[list[str], str | None, int], subprocess.CompletedProcess[str]] | None = None
 
     @property
     def result_path(self) -> Path:
@@ -68,6 +69,8 @@ class AgentRunner(Protocol):
 
 def read_result(task: Task, output: str = "") -> TaskResult:
     try:
+        if task.result_path.is_symlink() or not task.result_path.is_file():
+            raise ValueError("task result must be a regular file")
         data = json.loads(task.result_path.read_text())
     except (OSError, ValueError) as error:
         return TaskResult(
@@ -95,17 +98,20 @@ class CommandRunner:
         uses_argument = any("{prompt}" in part for part in self.command)
         command = [part.replace("{prompt}", task.prompt) for part in self.command]
         try:
-            completed = subprocess.run(
-                command,
-                cwd=task.workdir,
-                env={**os.environ, **task.env},
-                input=None if uses_argument else task.prompt,
-                stdin=subprocess.DEVNULL if uses_argument else None,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-            )
+            if task.execute is not None:
+                completed = task.execute(command, None if uses_argument else task.prompt, self.timeout)
+            else:
+                completed = subprocess.run(
+                    command,
+                    cwd=task.workdir,
+                    env={**os.environ, **task.env},
+                    input=None if uses_argument else task.prompt,
+                    stdin=subprocess.DEVNULL if uses_argument else None,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout,
+                    check=False,
+                )
         except FileNotFoundError:
             return TaskResult(ok=False, data={"status": "failed", "reason": f"{command[0]}: command not found"})
         except subprocess.TimeoutExpired:

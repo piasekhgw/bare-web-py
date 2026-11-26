@@ -1,15 +1,12 @@
-"""Human approval of a change: the only manual gate before `bare implement`.
+"""Bind the developer's implementation request to a file snapshot.
 
-`bare approve <change-id>` must run in an interactive terminal and the human
-types the change id. The record (baseline revision and a hash of every
-approved input) is signed with HMAC by a key outside the repository
-($BARE_CONFIG_DIR, else $XDG_CONFIG_HOME/bare, else ~/.config/bare; mode 0600),
-so agents with write access to the repository cannot forge it. An agent that
-can write to that directory could; keep agents' write permissions away from it.
+The MVP records approval when the developer invokes `bare implement` directly
+or explicitly requests it through the implementation skill. The invocation is
+a workflow convention, not authentication of the caller. The HMAC protects
+the saved input snapshot and is stored outside the project.
 
-Approved inputs: the change directory (except tasks.md, whose task progress
-does not matter), the current and draft dependency graphs, and openspec/specs/.
-Any change to them invalidates the approval.
+Approved inputs include the current and target graphs, the change artifacts
+other than task progress, and the base OpenSpec specifications.
 """
 
 import getpass
@@ -18,18 +15,17 @@ import hmac
 import json
 import os
 import secrets
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bare.errors import ApprovalError, UsageError
-from bare.git import Git
+from bare.errors import ApprovalError
 from bare.project import DRAFT_GRAPH_FILENAME, GRAPH_FILENAME, Project
+from bare.snapshot import fingerprint, manifest
 
-RECORD_VERSION = 1
+RECORD_VERSION = 2
 # Task progress, not approved content.
 UNAPPROVED_FILES = {"tasks.md"}
 
@@ -97,26 +93,16 @@ class Approvals:
         self,
         change_id: str,
         *,
-        is_interactive: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
-        prompt: Callable[[str], str] = input,
         out: Callable[[str], None] = print,
     ) -> Approval:
-        if not is_interactive():
-            raise ApprovalError("bare approve needs a human at an interactive terminal; agents cannot approve")
-        git = Git(self.project.root)
-        if not git.is_clean():
-            raise UsageError("commit the design first: approval records the committed baseline", details=git.status())
+        baseline = fingerprint(manifest(self.project.root))
         files = approved_inputs(self.project, change_id)
-        out(f"Approving change {change_id!r} at {git.head()[:12]} ({len(files)} approved input files).")
-        try:
-            answer = prompt(f"Type {change_id} to approve: ")
-        except (EOFError, KeyboardInterrupt):
-            answer = ""
-        if answer.strip() != change_id:
-            raise ApprovalError("not approved: the typed change id did not match")
+        out(f"Approving change {change_id!r} at {baseline[:12]} ({len(files)} approved input files).")
+        if fingerprint(manifest(self.project.root)) != baseline or approved_inputs(self.project, change_id) != files:
+            raise ApprovalError("the project changed while recording approval; review it and run bare implement again")
         approval = Approval(
             change=change_id,
-            baseline=git.head(),
+            baseline=baseline,
             files=files,
             approved_at=datetime.now(UTC).isoformat(timespec="seconds"),
             approved_by=getpass.getuser(),
@@ -132,7 +118,9 @@ class Approvals:
         """The valid approval record; raises ApprovalError if missing or forged."""
         path = self.record_path(change_id)
         if not path.is_file():
-            raise ApprovalError(f"change {change_id!r} is not approved: a human runs `bare approve {change_id}`")
+            raise ApprovalError(
+                f"change {change_id!r} is not approved: a developer must invoke `bare implement {change_id}`"
+            )
         try:
             record = json.loads(path.read_text())
             signature = record.pop("hmac")
@@ -164,7 +152,7 @@ class Approvals:
         if changed:
             raise ApprovalError(
                 f"the approved inputs of {change_id!r} changed since approval: rerun `bare design {change_id}` "
-                f"and have a human run `bare approve {change_id}` again",
+                f"and run `bare implement {change_id}` to approve again",
                 details=changed,
             )
         return approval

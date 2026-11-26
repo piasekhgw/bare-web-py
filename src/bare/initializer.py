@@ -76,7 +76,6 @@ def initialize(
         "next": [
             "uv sync",
             f"createdb {generator.name.replace('-', '_')}_development && uv run alembic upgrade head",
-            "git add -A && git commit -m 'Initial application'",
             "design a change with the bare-design skill",
         ],
     }

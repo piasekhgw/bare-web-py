@@ -4,9 +4,10 @@ import pytest
 from conftest import approve
 
 from bare.approval import Approvals, approved_inputs, is_approved_input
-from bare.errors import ApprovalError, UsageError
+from bare.errors import ApprovalError
 from bare.git import Git
 from bare.project import Project
+from bare.snapshot import fingerprint, manifest
 
 
 @pytest.fixture
@@ -14,22 +15,22 @@ def approvals(about_project):
     return Approvals(Project(about_project))
 
 
-def test_requires_an_interactive_terminal(approvals):
-    with pytest.raises(ApprovalError, match="interactive terminal"):
-        approvals.approve("add-about", is_interactive=lambda: False, prompt=lambda _: "add-about")
+def test_approves_an_uncommitted_design(about_project, approvals):
+    change = about_project / "openspec" / "changes" / "add-about" / "design.md"
+    change.write_text(change.read_text() + "\nNew detail.\n")
+
+    approval = approvals.approve("add-about")
+    assert approval.baseline == fingerprint(manifest(about_project))
+    assert not Git(about_project).is_clean()
 
 
-def test_requires_the_typed_change_id(approvals):
-    with pytest.raises(ApprovalError, match="did not match"):
-        approvals.approve("add-about", is_interactive=lambda: True, prompt=lambda _: "yes", out=lambda _: None)
+def test_rejects_changes_made_while_recording_approval(about_project, approvals):
+    def mutate(_):
+        (about_project / "notes.txt").write_text("changed while waiting")
+
+    with pytest.raises(ApprovalError, match="changed while recording approval"):
+        approvals.approve("add-about", out=mutate)
     assert not approvals.record_path("add-about").exists()
-
-
-def test_requires_a_committed_design(about_project, approvals):
-    (about_project / "openspec" / "changes" / "add-about" / "design.md").write_text("changed\n")
-
-    with pytest.raises(UsageError, match="commit the design first"):
-        approvals.approve("add-about", is_interactive=lambda: True, prompt=lambda _: "add-about")
 
 
 def test_records_a_signed_approval_outside_the_repository(about_project, approvals, tmp_path):
@@ -37,7 +38,7 @@ def test_records_a_signed_approval_outside_the_repository(about_project, approva
 
     status = approvals.status("add-about")
     assert status["approved"] is True
-    assert status["baseline"] == Git(about_project).head()
+    assert status["baseline"] == fingerprint(manifest(about_project))
     path = approvals.record_path("add-about")
     assert path.is_relative_to(tmp_path / "bare-config")
     assert (tmp_path / "bare-config" / "key").stat().st_mode & 0o777 == 0o600
@@ -86,7 +87,7 @@ def test_forged_records_are_rejected(about_project, approvals):
 
 
 def test_missing_approval(approvals):
-    with pytest.raises(ApprovalError, match="a human runs `bare approve add-about`"):
+    with pytest.raises(ApprovalError, match="a developer must invoke `bare implement add-about`"):
         approvals.verify("add-about")
 
 

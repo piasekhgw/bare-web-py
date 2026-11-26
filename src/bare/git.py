@@ -5,7 +5,7 @@ from pathlib import Path
 
 from bare.errors import ToolError
 
-# Commits bare makes itself (task results, merges, finalization).
+# Identity for commits in fixtures and development utilities.
 AUTHOR = ["-c", "user.name=bare-py", "-c", "user.email=bare-py@localhost"]
 
 
@@ -57,12 +57,6 @@ class Git:
     def is_clean(self) -> bool:
         return not self.status()
 
-    def is_ancestor(self, ancestor: str, descendant: str = "HEAD") -> bool:
-        return self.ok("merge-base", "--is-ancestor", ancestor, descendant)
-
-    def changed_paths(self, base: str, head: str = "HEAD") -> list[str]:
-        return [path for path in self.run("diff", "--name-only", "-z", f"{base}..{head}").split("\0") if path]
-
     def commit_all(self, message: str) -> str:
         """Commits every change of the working tree; returns HEAD (unchanged if nothing to commit)."""
         self.run("add", "-A")
@@ -70,28 +64,3 @@ class Git:
             return self.head()
         self.run(*AUTHOR, "commit", "-q", "-m", message)
         return self.head()
-
-    def merge(self, branch: str, message: str) -> None:
-        self.run(*AUTHOR, "merge", "-q", "--no-ff", "--no-edit", "-m", message, branch)
-
-    def take_paths(self, branch: str, paths: list[str], message: str) -> str:
-        """Makes `paths` (only) as they are on `branch`, adding, changing and deleting files; commits."""
-        known = [
-            path
-            for path in paths
-            if self.run("ls-tree", "-r", "--name-only", branch, "--", path).strip()
-            or self.run("ls-files", "--", path).strip()
-        ]
-        if known:
-            self.run("restore", f"--source={branch}", "--staged", "--worktree", "--", *known)
-        return self.commit_all(message)
-
-    def worktree_add(self, path: Path, branch: str, base: str) -> None:
-        self.run("worktree", "add", "-q", "-B", branch, str(path), base)
-
-    def worktree_remove(self, path: Path, branch: str | None = None) -> None:
-        if path.exists():
-            self.run("worktree", "remove", "--force", str(path))
-        self.run("worktree", "prune")
-        if branch:
-            self.run("branch", "-q", "-D", branch, check=False)

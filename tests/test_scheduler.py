@@ -72,6 +72,8 @@ def test_implements_levels_then_features_and_finalizes(about_project):
 
     def handle(task):
         registrations.setdefault(task.module, (task.workdir / "app" / "entrypoints.py").read_text())
+        assert not (task.workdir / "app" / "features" / "home").exists()
+        assert not (task.workdir / "tests" / "features" / "home").exists()
         assert progress[-1] == f"  {task.module} / {task.role} (attempt 1): running"
         return good(task)
 
@@ -110,7 +112,7 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()
     git = Git(root)
-    assert git.is_clean()
+    assert not git.is_clean()
     assert "bare/" not in git.run("branch", "--list")
     assert not list((root / ".bare" / "worktrees" / "add-about").glob("*"))
     databases = {env["TEST_DATABASE_URL"] for _, _, env in commands.calls}
@@ -153,7 +155,7 @@ def test_requires_the_approved_baseline(about_project):
     Git(about_project).commit_all("Later commit")
     implement, _ = implementation(about_project, good)
 
-    with pytest.raises(ApprovalError, match="is not the approved baseline"):
+    with pytest.raises(ApprovalError, match="differ from the approved baseline"):
         implement.run("add-about")
 
 
@@ -251,7 +253,9 @@ def test_a_rerun_resumes_without_redoing_verified_modules(about_project):
     first, _ = implementation(about_project, failing, max_attempts=1)
     with pytest.raises(ImplementationError, match="rerun `bare implement add-about` to resume"):
         first.run("add-about")
-    assert (about_project / "app" / "capabilities" / "greeting" / "__init__.py").is_file()
+    assert not (about_project / "app" / "capabilities" / "greeting" / "__init__.py").exists()
+    accepted = about_project / ".bare/runs/add-about/modules/capabilities-greeting"
+    assert (accepted / "app" / "capabilities" / "greeting" / "__init__.py").is_file()
     path = event_path(Project(about_project), "add-about")
     previous = snapshot(path, "add-about")
     assert previous["status"] == "failed"
@@ -308,3 +312,41 @@ def test_archive_failure_keeps_current_graph_and_draft_for_retry(about_project, 
     assert runner.tasks == []
     assert project.graph_path.read_bytes() == draft
     assert not project.draft_graph_path.exists()
+
+
+def test_publishes_uncommitted_design_without_overwriting_unrelated_edits(about_project):
+    git = Git(about_project)
+    before = git.head()
+    note = about_project / "notes.txt"
+    note.write_text("start")
+    approve(about_project)
+
+    def edit_while_running(task):
+        note.write_text("user edit")
+        return good(task)
+
+    implement, _ = implementation(about_project, edit_while_running)
+
+    assert implement.run("add-about")["archived"]
+    assert note.read_text() == "user edit"
+    assert git.head() == before
+
+
+def test_preserves_verified_output_when_publication_conflicts(about_project):
+    approve(about_project)
+    code = about_project / "app" / "features" / "about" / "__init__.py"
+
+    def edit_while_running(task):
+        code.parent.mkdir(parents=True, exist_ok=True)
+        code.write_text("# Work from the user")
+        return good(task)
+
+    implement, _ = implementation(about_project, edit_while_running)
+    with pytest.raises(ToolError, match="working files changed since the snapshot"):
+        implement.run("add-about")
+
+    assert code.read_text() == "# Work from the user"
+    assert (about_project / "dependencies.draft.json").is_file()
+    output = about_project / ".bare/runs/add-about/final"
+    assert (output / "app/features/about/__init__.py").is_file()
+    assert not (output / "dependencies.draft.json").exists()

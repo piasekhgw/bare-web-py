@@ -25,7 +25,7 @@ def run_cli(*argv, cwd, interactive=False, answer="", runner=None):
         runners_factory=lambda root, model, selected, roles: Runners(fake, fake),
         command_runner=Commands(),
         is_interactive=lambda: interactive,
-        prompt=lambda _: answer,
+        prompt=lambda _: answer if interactive else pytest.fail("unexpected interactive prompt"),
     )
     return cli.run(list(argv)), out.getvalue(), err.getvalue()
 
@@ -51,11 +51,12 @@ def test_implement_passes_model_to_runner_configuration(about_project):
         err=io.StringIO(),
         openspec_factory=FakeOpenSpec,
         runners_factory=configure,
+        command_runner=Commands(),
     )
     status = cli.run(
         ["implement", "add-about", "--runner", "copilot", "--model", "test-model", "--coder-model", "coding"]
     )
-    assert status == errors.APPROVAL
+    assert status == errors.OK
     assert calls == [(about_project, "test-model", "copilot", {"coder": "coding"})]
 
 
@@ -212,7 +213,7 @@ def test_design_validates_and_reports_the_plan(about_project):
     assert result["ok"] is True
     assert result["plan"]["levels"] == [{"level": 0, "modules": ["capabilities/greeting"]}]
     assert result["approval"]["approved"] is False
-    assert result["next"] == "bare approve add-about"
+    assert result["next"] == "bare implement add-about"
 
 
 def test_design_reports_errors(about_project):
@@ -228,37 +229,29 @@ def test_design_outside_an_application(tmp_path):
     assert run_cli("design", cwd=tmp_path)[0] == errors.USAGE
 
 
-def test_approve_needs_a_human(about_project):
-    status, _, err = run_cli("approve", "add-about", cwd=about_project)
-
-    assert status == errors.APPROVAL
-    assert "interactive terminal" in err
-
-    status, _, _ = run_cli("approve", "add-about", cwd=about_project, interactive=True, answer="add-about")
-    assert status == 0
-    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
-    assert json.loads(out)["next"] == "bare implement add-about"
-
-
-def test_implement_requires_approval(about_project):
-    status, out, _ = run_cli("implement", "add-about", "--json", cwd=about_project)
-
-    assert status == errors.APPROVAL
-    assert json.loads(out)["exit_code"] == errors.APPROVAL
-
-
-def test_implement_runs_the_change(about_project):
-    approve(about_project)
-
+def test_implement_approves_and_runs_without_terminal_input(about_project):
     status, out, err = run_cli("implement", "add-about", "--json", cwd=about_project)
 
     result = json.loads(out)
     assert status == 0
     assert result["archived"] is True
     assert result["modules"]["features/about"]["status"] == "done"
-    assert "features/about / tester (attempt 1): running" in err
+    assert "Approved add-about for snapshot" in err
+    assert err.index("Starting implementation.") < err.index("features/about / tester (attempt 1): running")
     assert "features/about / auditor (attempt 1): accepted" in err
     assert "project / check: passed" in err
+
+
+def test_implement_requests_new_approval_when_the_baseline_moves(about_project):
+    approve(about_project)
+    (about_project / "notes.txt").write_text("new clean baseline")
+
+    status, out, err = run_cli("implement", "add-about", "--json", cwd=about_project)
+
+    assert status == errors.OK
+    assert json.loads(out)["archived"]
+    assert "differ from the approved baseline" in err
+    assert "Approved add-about for snapshot" in err
 
 
 def test_status_reports_a_waiting_change(project):
@@ -356,8 +349,6 @@ def test_check_against_a_change(about_project):
 
 
 def test_design_exposes_generated_schema_without_a_project(tmp_path):
-    from bare.graph import DependencyGraph
-
     status, out, _ = run_cli("design", "--schema", cwd=tmp_path)
     assert status == errors.OK
     assert json.loads(out) == DependencyGraph.model_json_schema()
