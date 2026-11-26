@@ -7,6 +7,7 @@ from conftest import FakeOpenSpec, approve
 from test_scheduler import Commands, good
 
 from bare import errors, runner
+from bare import status as implementation_status
 from bare.cli import CLI
 from bare.graph import DependencyGraph
 from bare.initializer import parse_tools
@@ -146,12 +147,55 @@ def test_implement_requires_approval(about_project):
 def test_implement_runs_the_change(about_project):
     approve(about_project)
 
-    status, out, _ = run_cli("implement", "add-about", "--json", cwd=about_project)
+    status, out, err = run_cli("implement", "add-about", "--json", cwd=about_project)
 
     result = json.loads(out)
     assert status == 0
     assert result["archived"] is True
     assert result["modules"]["features/about"]["status"] == "done"
+    assert "features/about / tester (attempt 1): running" in err
+    assert "features/about / auditor (attempt 1): accepted" in err
+    assert "project / check: passed" in err
+
+
+def test_status_reports_a_waiting_change(project):
+    code, out, _ = run_cli("status", "add-about", "--json", cwd=project)
+
+    assert code == errors.OK
+    assert json.loads(out)["status"] == "waiting"
+    assert run_cli("status", "../outside", "--json", cwd=project)[0] == errors.USAGE
+
+
+def test_status_keeps_the_completed_implementation_visible(about_project):
+    approve(about_project)
+    assert run_cli("implement", "add-about", "--json", cwd=about_project)[0] == errors.OK
+    code, out, _ = run_cli("status", "add-about", "--json", cwd=about_project)
+
+    assert code == errors.OK
+    state = json.loads(out)
+    assert state["status"] == "done"
+    assert state["check"] == {"stage": "check", "status": "passed"}
+    assert state["modules"]["features/about"]["status"] == "done"
+    assert state["modules"]["features/about"]["tasks"]["auditor"]["status"] == "accepted"
+    _, out, _ = run_cli("status", "add-about", cwd=about_project)
+    assert "features/about: done" in out
+    assert "auditor (attempt 1): accepted" in out
+
+
+def test_watch_json_stream_stops_without_an_extra_result(project, monkeypatch):
+    event = {"event": "run_started", "change": "add-about", "run": "example"}
+
+    def follow(path):
+        assert path == project / ".bare/status/add-about.jsonl"
+        yield event
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(implementation_status, "follow", follow)
+    code, out, err = run_cli("status", "add-about", "--watch", "--json", cwd=project)
+
+    assert code == errors.OK
+    assert [json.loads(line) for line in out.splitlines()] == [event]
+    assert err == ""
 
 
 def test_implement_failure_exit_code(about_project):

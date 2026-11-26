@@ -38,6 +38,7 @@ from bare.graph import Module
 from bare.openspec import OpenSpec
 from bare.project import Project
 from bare.runner import Runners, Task, TaskResult
+from bare.status import Event, Journal, detail, event_path, render_event
 from bare.workspace import Workspace, outside_scope, slug, task_database_url, write_scope
 
 DONE = "done"
@@ -92,24 +93,47 @@ class Implementation:
         self.jobs = jobs or min(4, os.cpu_count() or 1)
         self.git = Git(project.root)
         self._out = out
-        self._lock = threading.Lock()
         self._git_lock = threading.Lock()
+        self._journal: Journal | None = None
 
     # -- orchestration -----------------------------------------------------
 
     def run(self, change_id: str) -> dict[str, Any]:
+        self._journal = Journal(
+            event_path(self.project, change_id), change_id, self._out, on_event=self._report_progress
+        )
+        try:
+            result = self._run(change_id)
+        except KeyboardInterrupt:
+            self._emit("run_finished", status="interrupted")
+            raise
+        except Exception as error:
+            status = "needs_design" if isinstance(error, ImplementationError) and error.needs_design else "failed"
+            self._emit("run_finished", status=status, detail=detail(str(error)))
+            raise
+        else:
+            self._emit("run_finished", status="done", archived=result["archived"])
+            return result
+        finally:
+            self._journal = None
+
+    def _run(self, change_id: str) -> dict[str, Any]:
         design = validate_design(self.project, self.openspec, change_id)
         approval = self.approvals.verify(change_id)
         state = self._start(change_id, approval.baseline)
-        self._log(f"Implementing {change_id} from {state.baseline[:12]}")
+        modules = [id for level in design.plan.levels for id in level] + design.plan.features + design.plan.recheck
+        self._emit(
+            "plan", baseline=state.baseline, modules={id: "done" if state.done(id) else "pending" for id in modules}
+        )
+        self._emit("phase", phase="prepare")
         self._ensure_environment()
         for number, level in enumerate(design.plan.levels):
             if not level:
                 continue
-            self._log(f"== capabilities, level {number}: {', '.join(level)}")
+            self._emit("phase", phase="capabilities", level=number)
             self._phase(design, state, level)
         if design.plan.features:
-            self._log(f"== features: {', '.join(design.plan.features)}")
+            self._emit("phase", phase="features")
             self._phase(design, state, design.plan.features)
         self._recheck(design, state)
         archived = self._finalize(design, state)
@@ -169,6 +193,7 @@ class Implementation:
                 self.git.take_paths(workspace.branch, [module.code_dir, module.tests_dir], f"bare: {module.id}")
                 workspace.remove()
             state.modules[outcome.module] = {"status": outcome.status, "detail": outcome.detail}
+            self._emit("module_finished", module=outcome.module, status=outcome.status, detail=detail(outcome.detail))
         if any(design.target.modules[outcome.module].type == "feature" for outcome in outcomes):
             self._write_registration(self.project.root, design, state)
             self.git.commit_all(f"bare: register the features of {design.change_id}")
@@ -182,13 +207,14 @@ class Implementation:
                 needs_design=any(outcome.status == "needs_design" for outcome in failed),
             )
         for id in runnable:
-            result = self._check(self.project.root, design, id, self._log_path(design.change_id, id, "level-check"))
+            result = self._check(self.project.root, design, id, "level-check")
             if not result.passed:
                 state.modules[id] = {
                     "status": "failed",
                     "detail": "checks failed after merging: " + ", ".join(result.failed),
                 }
                 self._save_state(state)
+                self._emit("module_finished", module=id, status="failed", detail=detail(", ".join(result.failed)))
                 raise ImplementationError(f"{id}: checks failed after merging", details=result.failed)
 
     # -- one module ----------------------------------------------------------
@@ -241,9 +267,7 @@ class Implementation:
             if result.status != DONE:
                 feedback = f"The coder reported {result.status!r}: {result.data.get('reason', '')}"
                 continue
-            checks = self._check(
-                workspace.path, design, module.id, self._log_path(change, module.id, f"check-{attempt}")
-            )
+            checks = self._check(workspace.path, design, module.id, f"check-{attempt}")
             if not checks.passed:
                 feedback = f"`bare check {module.id}` failed: {', '.join(checks.failed)}\n{checks.output}"
                 continue
@@ -261,7 +285,29 @@ class Implementation:
         self, workspace: Workspace, role: str, module: Module, prompt: str, commit: str, attempt: int
     ) -> tuple[TaskResult, str, str | None]:
         """Runs one agent task; returns its result, the new commit and a problem (None if acceptable)."""
-        self._log(f"   {module.id}: {role} (attempt {attempt})")
+        fields = {"module": module.id, "role": role, "attempt": attempt}
+        self._emit("task_started", **fields, status="running")
+        try:
+            result, commit, problem = self._execute_task(workspace, role, module, prompt, commit, attempt)
+        except Exception as error:
+            self._emit("task_finished", **fields, status="failed", detail=detail(str(error)))
+            raise
+        message = problem or result.data.get("reason") or result.data.get("summary") or ""
+        if not problem and result.status == "rejected":
+            findings = result.data.get("findings")
+            if isinstance(findings, list) and findings and isinstance(findings[0], dict):
+                message = findings[0].get("message") or message
+        self._emit(
+            "task_finished",
+            **fields,
+            status="failed" if problem else detail(result.status),
+            detail=detail(str(message)),
+        )
+        return result, commit, problem
+
+    def _execute_task(
+        self, workspace: Workspace, role: str, module: Module, prompt: str, commit: str, attempt: int
+    ) -> tuple[TaskResult, str, str | None]:
         task = Task(role=role, module=module.id, prompt=prompt, workdir=workspace.path, env=self._env(module.id))
         result = self.runners.for_role(role).run(task)
         self._log_path(workspace.change_id, module.id, f"{role}-{attempt}").write_text(
@@ -295,27 +341,45 @@ class Implementation:
 
     # -- checks ----------------------------------------------------------------
 
-    def _check(self, root: Path, design: Design, module: str | None, log: Path) -> CheckOutput:
+    def _check(self, root: Path, design: Design, module: str | None, stage: str) -> CheckOutput:
+        fields = {"module": module, "stage": stage}
+        self._emit("check_started", **fields, status="running")
         buffer = io.StringIO()
-        result = checker.run(
-            root,
-            design.target,
-            module,
-            specs=design.specs,
-            out=buffer,
-            runner=self.command_runner,
-            env=self._process_env(self._env(module or "finalize")),
+        try:
+            result = checker.run(
+                root,
+                design.target,
+                module,
+                specs=design.specs,
+                out=buffer,
+                runner=self.command_runner,
+                env=self._process_env(self._env(module or "finalize")),
+            )
+            self._log_path(design.change_id, module or "finalize", stage).write_text(buffer.getvalue())
+        except Exception as error:
+            self._emit("check_finished", **fields, status="failed", detail=detail(str(error)))
+            raise
+        self._emit(
+            "check_finished",
+            **fields,
+            status="passed" if result.passed else "failed",
+            detail=detail(", ".join(result.failed)),
         )
-        log.write_text(buffer.getvalue())
         return CheckOutput(result.passed, result.failed, buffer.getvalue()[-MAX_FEEDBACK:])
 
     def _recheck(self, design: Design, state: State) -> None:
         pending = [id for id in design.plan.recheck if not state.done(id)]
         if pending:
-            self._log(f"== recheck unchanged dependents: {', '.join(pending)}")
+            self._emit("phase", phase="recheck")
         for id in pending:
-            result = self._check(self.project.root, design, id, self._log_path(design.change_id, id, "recheck"))
+            result = self._check(self.project.root, design, id, "recheck")
             state.modules[id] = {"status": DONE if result.passed else "failed", "detail": "recheck"}
+            self._emit(
+                "module_finished",
+                module=id,
+                status=state.modules[id]["status"],
+                detail=detail(", ".join(result.failed)),
+            )
             self._save_state(state)
             if not result.passed:
                 raise ImplementationError(f"{id} (unchanged) fails after the change", details=result.failed)
@@ -324,7 +388,7 @@ class Implementation:
 
     def _finalize(self, design: Design, state: State) -> bool:
         self.approvals.verify(design.change_id)
-        self._log("== finalization")
+        self._emit("phase", phase="finalize")
         workspace = Workspace(self.project, design.change_id, "finalize")
         root = workspace.create(self.git.head())
         self._link_environment(root)
@@ -332,7 +396,7 @@ class Implementation:
             for directory in (f"app/{id}", f"tests/{id}"):
                 shutil.rmtree(root / directory, ignore_errors=True)
         (root / "app" / "entrypoints.py").write_text(architecture.entrypoints_source(design.target.features))
-        result = self._check(root, design, None, self._log_path(design.change_id, "finalize", "check"))
+        result = self._check(root, design, None, "check")
         if not result.passed:
             raise ImplementationError("the whole-project check failed at finalization", details=result.failed)
         self.openspec.at(root).archive(design.change_id)
@@ -413,6 +477,10 @@ class Implementation:
             )
         )
 
-    def _log(self, message: str) -> None:
-        with self._lock:
-            self._out(message)
+    def _report_progress(self, event: Event) -> None:
+        if line := render_event(event):
+            self._out(line)
+
+    def _emit(self, event: str, **fields: Any) -> None:
+        if self._journal is not None:
+            self._journal.emit(event, **fields)

@@ -1,3 +1,4 @@
+import json
 import shutil
 
 import pytest
@@ -10,6 +11,7 @@ from bare.graph import load
 from bare.project import Project
 from bare.runner import FakeRunner, Runners
 from bare.scheduler import Implementation
+from bare.status import event_path, snapshot
 
 MODULES = ("capabilities/greeting", "features/about")
 
@@ -41,7 +43,7 @@ class Commands:
         return 0
 
 
-def implementation(root, handler, *, commands=None, max_attempts=3, openspec=None):
+def implementation(root, handler, *, commands=None, max_attempts=3, openspec=None, out=lambda _: None):
     runner = FakeRunner(handler)
     implementation = Implementation(
         Project(root),
@@ -49,7 +51,7 @@ def implementation(root, handler, *, commands=None, max_attempts=3, openspec=Non
         runners=Runners(implementer=runner, auditor=runner),
         approvals=Approvals(Project(root)),
         command_runner=commands or Commands(),
-        out=lambda _: None,
+        out=out,
         max_attempts=max_attempts,
         jobs=2,
     )
@@ -65,12 +67,15 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     draft = (about_project / "dependencies.draft.json").read_bytes()
     openspec = FakeOpenSpec(about_project)
     commands = Commands()
-    implement, runner = implementation(about_project, good, commands=commands, openspec=openspec)
+    progress = []
     registrations = {}
-    runner.handler = lambda task: (
-        registrations.setdefault(task.module, (task.workdir / "app" / "entrypoints.py").read_text()),
-        good(task),
-    )[1]
+
+    def handle(task):
+        registrations.setdefault(task.module, (task.workdir / "app" / "entrypoints.py").read_text())
+        assert progress[-1] == f"  {task.module} / {task.role} (attempt 1): running"
+        return good(task)
+
+    implement, runner = implementation(about_project, handle, commands=commands, openspec=openspec, out=progress.append)
 
     result = implement.run("add-about")
 
@@ -83,6 +88,7 @@ def test_implements_levels_then_features_and_finalizes(about_project):
         ("features/about", "auditor"),
     ]
     assert result["archived"] is True
+    assert progress[-1] == "Implemented and archived add-about."
     assert '"about"' not in registrations["capabilities/greeting"]
     assert 'developing="about"' in registrations["features/about"]
     assert openspec.archived == ["add-about"]
@@ -203,6 +209,18 @@ def test_audit_rejection_returns_to_the_coder(about_project):
     greeting = [task for task in runner.tasks if task.module == "capabilities/greeting"]
     assert [task.role for task in greeting] == ["tester", "coder", "auditor", "coder", "auditor"]
     assert "trims too much" in greeting[3].prompt
+    path = event_path(Project(about_project), "add-about")
+    auditor_events = [
+        event
+        for line in path.read_text().splitlines()
+        if (event := json.loads(line))["event"] == "task_finished"
+        and event["module"] == "capabilities/greeting"
+        and event["role"] == "auditor"
+    ]
+    assert [(event["attempt"], event["status"], event["detail"]) for event in auditor_events] == [
+        (1, "rejected", "trims too much"),
+        (2, "accepted", "ok"),
+    ]
 
 
 def test_needs_design_stops_and_blocks_dependents(about_project):
@@ -234,12 +252,20 @@ def test_a_rerun_resumes_without_redoing_verified_modules(about_project):
     with pytest.raises(ImplementationError, match="rerun `bare implement add-about` to resume"):
         first.run("add-about")
     assert (about_project / "app" / "capabilities" / "greeting" / "__init__.py").is_file()
+    path = event_path(Project(about_project), "add-about")
+    previous = snapshot(path, "add-about")
+    assert previous["status"] == "failed"
+    assert previous["modules"]["features/about"]["tasks"]["coder"]["detail"] == "crashed"
 
     second, runner = implementation(about_project, good)
     second.run("add-about")
 
     assert {module for module, _ in roles(runner)} == {"features/about"}
     assert not (about_project / "openspec" / "changes" / "add-about").exists()
+    resumed = snapshot(path, "add-about")
+    assert resumed["run"] != previous["run"]
+    assert resumed["status"] == "done"
+    assert resumed["modules"]["capabilities/greeting"] == {"status": "done", "tasks": {}}
 
 
 def test_material_changes_during_implementation_stop_it(about_project):

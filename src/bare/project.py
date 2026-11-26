@@ -12,6 +12,11 @@ GRAPH_FILENAME = "dependencies.json"
 DRAFT_GRAPH_FILENAME = "dependencies.draft.json"
 
 
+def validate_change_id(change_id: str) -> None:
+    if not CHANGE_ID.fullmatch(change_id):
+        raise UsageError(f"invalid change id {change_id!r}: use kebab-case, e.g. add-notes")
+
+
 @dataclass(frozen=True)
 class Project:
     root: Path
@@ -41,8 +46,7 @@ class Project:
         return self.openspec_dir / "changes" / change_id
 
     def require_change(self, change_id: str) -> Path:
-        if not CHANGE_ID.match(change_id):
-            raise UsageError(f"invalid change id {change_id!r}: use kebab-case, e.g. add-notes")
+        validate_change_id(change_id)
         directory = self.change_dir(change_id)
         if not directory.is_dir():
             raise UsageError(f"no change {change_id!r} (expected {directory.relative_to(self.root)}/)")

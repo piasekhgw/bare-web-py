@@ -1,6 +1,6 @@
 """`bare` command line interface.
 
-Every command takes --json: one JSON object on stdout
+Commands accept --json: one JSON object on stdout (JSONL for status --watch)
 ({"ok", "command", "exit_code", ..., "errors"}) with progress on stderr.
 Exit codes are stable (bare.errors): 0 ok, 1 checks or validation failed,
 2 usage, 3 approval, 4 environment (tools, git state), 5 implementation.
@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, TextIO
 
-from bare import checker, errors, initializer, runner
+from bare import checker, errors, initializer, runner, status
 from bare import design as designs
 from bare import graph as graphs
 from bare.approval import Approvals
@@ -76,7 +76,8 @@ class CLI:
         except BareError as error:
             self._finish(args.command, error.exit_code, {}, [str(error), *error.details])
             return error.exit_code
-        self._finish(args.command, exit_code, data, [])
+        if not (args.command == "status" and args.watch and self.json):
+            self._finish(args.command, exit_code, data, [])
         return exit_code
 
     # -- commands ----------------------------------------------------------------
@@ -185,7 +186,6 @@ class CLI:
             jobs=args.jobs,
         )
         result = implementation.run(args.change_id)
-        self._progress(f"Implemented and archived {args.change_id}.")
         return result, errors.OK
 
     def _check(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
@@ -207,6 +207,26 @@ class CLI:
             runner=self.command_runner,
         )
         return {"module": args.module, **result.to_json()}, errors.OK if result.passed else errors.CHECK_FAILED
+
+    def _status(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd)
+        path = status.event_path(project, args.change_id)
+        if args.watch:
+            if not self.json and not path.is_file():
+                self._puts(f"Waiting for {args.change_id}. Press Ctrl+C to stop watching.")
+            try:
+                for event in status.follow(path):
+                    line = json.dumps(event, ensure_ascii=False) if self.json else status.render_event(event)
+                    if line is not None:
+                        print(line, file=self.out, flush=True)
+            except KeyboardInterrupt:
+                pass
+            return {}, errors.OK
+        state = status.snapshot(path, args.change_id)
+        if not self.json:
+            for line in status.render_snapshot(state):
+                self._puts(line)
+        return state, errors.OK
 
     # -- output ------------------------------------------------------------------
 
@@ -280,6 +300,12 @@ def _parser() -> argparse.ArgumentParser:
     implement.add_argument("change_id")
     implement.add_argument("--jobs", type=int, default=None, help="parallel module tasks (default: up to 4)")
     implement.add_argument("--max-attempts", type=int, default=3, help="coder attempts per module (default: 3)")
+
+    status = command("status", "show implementation progress across coding agents")
+    status.add_argument("change_id")
+    status.add_argument(
+        "--watch", action="store_true", help="follow live events until interrupted (--json emits JSONL)"
+    )
 
     check = command("check", "the deterministic checks of the application or one module")
     check.add_argument("module", nargs="?", help="a module ID, e.g. features/notes")
