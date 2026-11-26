@@ -11,7 +11,7 @@ HOME_TEST = "tests/features/home/test_home.py"
 
 @pytest.fixture
 def graph(project):
-    return graphs.load(project / "dependencies.json")
+    return graphs.load(project / "app/dependencies.json")
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ def test_whole_project_structure(project, graph):
 
     problems = architecture.check(project, graph)
 
-    assert "app/features/stray: no module of this ID in dependencies.json" in problems
+    assert "app/features/stray: no module of this ID in app/dependencies.json" in problems
     assert "app/features/home/migrations: only capabilities/database owns migrations" in problems
     assert any(problem.startswith("app/entrypoints.py: does not match") for problem in problems)
 

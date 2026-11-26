@@ -27,8 +27,8 @@ def context(project: Project) -> dict[str, Any]:
     """What a designer reads first: the rules, the committed graph and the specs."""
     data: dict[str, Any] = {
         "rules": "AGENTS.md",
-        "graph": project.graph_path.name,
-        "draft_graph": project.draft_graph_path.name,
+        "graph": project.graph_path.relative_to(project.root).as_posix(),
+        "draft_graph": project.draft_graph_path.relative_to(project.root).as_posix(),
         "specs_dir": "openspec/specs",
         "changes": project.change_ids(),
     }

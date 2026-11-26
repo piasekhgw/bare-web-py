@@ -98,7 +98,7 @@ def _check_directories(root: Path, graph: DependencyGraph, report: Report) -> No
                 if path.is_dir() and path.name not in SKIPPED_DIRS and not path.name.startswith("."):
                     id = f"{kind}/{path.name}"
                     if id not in graph.modules:
-                        report.add(f"{base}/{id}", None, "no module of this ID in dependencies.json")
+                        report.add(f"{base}/{id}", None, "no module of this ID in app/dependencies.json")
     for path in sorted((root / "app").rglob("migrations")):
         if path.is_dir() and path.relative_to(root).as_posix() != f"app/{DATABASE}/migrations":
             report.add(path.relative_to(root).as_posix(), None, f"only {DATABASE} owns migrations")
@@ -110,7 +110,7 @@ def _check_entrypoints_file(root: Path, graph: DependencyGraph, report: Report) 
         report.add(
             "app/entrypoints.py",
             None,
-            "does not match the features in dependencies.json (bare implement registers them)",
+            "does not match the features in app/dependencies.json (bare implement registers them)",
         )
 
 

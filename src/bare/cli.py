@@ -8,6 +8,7 @@ Exit codes are stable (bare.errors): 0 ok, 1 checks or validation failed,
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable
 from importlib.metadata import version
@@ -21,7 +22,7 @@ from bare import graph as graphs
 from bare.approval import Approvals
 from bare.errors import ApprovalError, BareError, UsageError, ValidationError
 from bare.openspec import OpenSpec
-from bare.project import find_project
+from bare.project import DRAFT_GRAPH_PATH, find_project
 from bare.scheduler import Implementation
 
 DESCRIPTION = "Spec-driven development of modular FastAPI applications: design and implement."
@@ -169,7 +170,8 @@ class CLI:
         if design is None:
             design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
         if target is not None:
-            path = project.draft_graph_path
+            previous = project.draft_graph_path
+            path = project.root / DRAFT_GRAPH_PATH
             serialized = design.target.dumps().encode("utf-8")
             try:
                 if path.is_symlink() or not path.is_file() or path.read_bytes() != serialized:
@@ -178,11 +180,21 @@ class CLI:
                         try:
                             temporary.write(serialized)
                             temporary.close()
+                            if previous != path:
+                                if previous.is_symlink():
+                                    raise ValidationError(f"{previous}: draft graph must be a regular file")
+                                os.link(previous, path)
+                                try:
+                                    previous.unlink()
+                                except OSError:
+                                    path.unlink()
+                                    raise
                             temporary_path.replace(path)
                         finally:
                             temporary_path.unlink(missing_ok=True)
             except OSError as error:
                 raise ValidationError(f"cannot write {path}: {error}") from None
+            context = designs.context(project)
         approval = self.approvals_factory(project).status(args.change_id)
         plan = design.plan.to_json()
         if not self.json:

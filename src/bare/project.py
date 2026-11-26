@@ -8,8 +8,8 @@ from bare.errors import UsageError
 
 # OpenSpec change IDs are kebab-case.
 CHANGE_ID = re.compile(r"\A[a-z0-9]+(-[a-z0-9]+)*\Z")
-GRAPH_FILENAME = "dependencies.json"
-DRAFT_GRAPH_FILENAME = "dependencies.draft.json"
+GRAPH_PATH = Path("app/dependencies.json")
+DRAFT_GRAPH_PATH = Path("app/dependencies.draft.json")
 
 
 def validate_change_id(change_id: str) -> None:
@@ -27,11 +27,20 @@ class Project:
 
     @property
     def graph_path(self) -> Path:
-        return self.root / GRAPH_FILENAME
+        return self._existing_graph(GRAPH_PATH)
 
     @property
     def draft_graph_path(self) -> Path:
-        return self.root / DRAFT_GRAPH_FILENAME
+        return self._existing_graph(DRAFT_GRAPH_PATH)
+
+    def _existing_graph(self, relative: Path) -> Path:
+        preferred = self.root / relative
+        legacy = self.root / relative.name
+        if not (legacy.exists() or legacy.is_symlink()):
+            return preferred
+        if preferred.exists() or preferred.is_symlink():
+            raise UsageError(f"both {relative} and {relative.name} exist; keep only {relative}")
+        return legacy
 
     @property
     def specs_dir(self) -> Path:
@@ -63,6 +72,6 @@ def find_project(start: Path) -> Project:
     """Find the nearest application root containing the implemented graph."""
     for directory in [start, *start.parents]:
         project = Project(directory)
-        if project.graph_path.is_file() and (directory / "app" / "main.py").is_file():
+        if (directory / "app" / "main.py").is_file() and project.graph_path.is_file():
             return project
-    raise UsageError(f"{start} is not inside a bare-py application (requires {GRAPH_FILENAME} and app/main.py)")
+    raise UsageError(f"{start} is not inside a bare-py application (requires {GRAPH_PATH} and app/main.py)")

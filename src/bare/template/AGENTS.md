@@ -31,11 +31,11 @@ app/
   features/<name>/
   capabilities/<name>/
   capabilities/database/migrations/  # optional
+  dependencies.json                 # implemented graph
+  dependencies.draft.json           # complete target graph, while a change is open
 tests/
   features/<name>/
   capabilities/<name>/
-dependencies.json                   # implemented graph
-dependencies.draft.json             # complete target graph, while a change is open
 openspec/
   config.yaml
   specs/features/<name>/spec.md
@@ -44,7 +44,7 @@ openspec/
     specs/                          # delta specs, matching paths
 ```
 
-Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph lists features and capabilities and their direct dependencies. Record those dependencies only in the graph. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --dependencies <file>`. Keep one draft per branch with the OpenSpec artifacts for the same change. Approval covers both graphs, the approved specs and the current file snapshot, including uncommitted files. After checks and OpenSpec archival succeed, `bare implement` publishes the result and promotes the draft to `dependencies.json`. The draft stays in place if implementation fails.
+Module IDs (`features/<name>`, `capabilities/<name>`) map directly to code and spec paths. Use native OpenSpec requirements, scenarios and delta specs; no local spec copies. The graph lists features and capabilities and their direct dependencies. Record those dependencies only in the graph. Use `bare design --schema` for the format and submit the complete target through `bare design <change-id> --dependencies <file>`. Keep one draft per branch with the OpenSpec artifacts for the same change. Approval covers both graphs, the approved specs and the current file snapshot, including uncommitted files. After checks and OpenSpec archival succeed, `bare implement` publishes the result and promotes the draft to `app/dependencies.json`. The draft stays in place if implementation fails.
 
 OpenSpec defines module responsibilities, each public export and entrypoint, observable behavior, errors, invariants, security and acceptance scenarios. Public contracts specify signatures/types, pre/postconditions, side effects and concurrency/transaction semantics as applicable; database contracts include model fields and constraints. Preserve contracts in main OpenSpec specs after archival. Keep rationale in OpenSpec `design.md`; do not prescribe private details unnecessarily.
 

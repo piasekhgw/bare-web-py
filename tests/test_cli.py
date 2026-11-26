@@ -216,13 +216,43 @@ def test_design_validates_and_reports_the_plan(about_project):
     assert result["next"] == "bare implement add-about"
 
 
+def test_design_reads_legacy_graphs_and_saves_the_draft_under_app(about_project):
+    graph = about_project / "app/dependencies.json"
+    draft = about_project / "app/dependencies.draft.json"
+    graph.rename(about_project / graph.name)
+    legacy = draft.rename(about_project / draft.name)
+
+    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
+    assert status == errors.OK
+    assert json.loads(out)["context"]["draft_graph"] == legacy.name
+
+    status, out, _ = run_cli("design", "add-about", "--dependencies", legacy.name, "--json", cwd=about_project)
+
+    assert status == errors.OK
+    assert json.loads(out)["context"]["draft_graph"] == "app/dependencies.draft.json"
+    assert draft.is_file()
+    assert not legacy.exists()
+
+
+def test_design_refuses_duplicate_graph_locations(about_project):
+    draft = about_project / "app/dependencies.draft.json"
+    duplicate = about_project / draft.name
+    duplicate.write_bytes(draft.read_bytes())
+
+    status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
+
+    assert status == errors.USAGE
+    assert "both app/dependencies.draft.json and dependencies.draft.json exist" in json.loads(out)["errors"][0]
+    assert duplicate.read_bytes() == draft.read_bytes()
+
+
 def test_design_reports_errors(about_project):
-    (about_project / "dependencies.draft.json").write_text("{")
+    (about_project / "app/dependencies.draft.json").write_text("{")
 
     status, out, _ = run_cli("design", "add-about", "--json", cwd=about_project)
 
     assert status == errors.CHECK_FAILED
-    assert any("dependencies.draft.json: invalid JSON" in error for error in json.loads(out)["errors"])
+    assert any("app/dependencies.draft.json: invalid JSON" in error for error in json.loads(out)["errors"])
 
 
 def test_design_outside_an_application(tmp_path):
@@ -363,8 +393,8 @@ def test_design_exposes_generated_schema_without_a_project(tmp_path):
 def test_design_submits_and_serializes_a_target(about_project):
     from bare.graph import load
 
-    graph = about_project / "dependencies.draft.json"
-    current = about_project / "dependencies.json"
+    graph = about_project / "app/dependencies.draft.json"
+    current = about_project / "app/dependencies.json"
     baseline = current.read_bytes()
     data = json.loads(graph.read_text())
     graph.unlink()
@@ -440,7 +470,7 @@ def test_design_draft_validates_both_artifacts_before_publication(project, monke
     )
 
     path = project / "openspec/changes/add-about"
-    graph = project / "dependencies.draft.json"
+    graph = project / "app/dependencies.draft.json"
     if valid:
         assert status == errors.OK
         assert json.loads(graph.read_text()) == payload["graph"]
@@ -461,10 +491,10 @@ def test_design_draft_does_not_replace_existing_changes(about_project, monkeypat
 
 
 def test_design_generates_and_validates_a_structured_draft(about_project, monkeypatch):
-    draft = about_project / "dependencies.draft.json"
+    draft = about_project / "app/dependencies.draft.json"
     expected = json.loads(draft.read_text())
     draft.unlink()
-    baseline = (about_project / "dependencies.json").read_bytes()
+    baseline = (about_project / "app/dependencies.json").read_bytes()
     monkeypatch.setattr("sys.stdin", io.StringIO("Reuse the shared UI layout for the About page."))
 
     def generate(root, prompt, schema, *, designer, model):
@@ -494,12 +524,12 @@ def test_design_generates_and_validates_a_structured_draft(about_project, monkey
 
     assert status == errors.OK
     assert json.loads(out)["graph"] == json.loads(draft.read_text()) == expected
-    assert (about_project / "dependencies.json").read_bytes() == baseline
+    assert (about_project / "app/dependencies.json").read_bytes() == baseline
 
 
 @pytest.mark.parametrize("invalid", [{"name": "about", "requires": []}, {"name": "about", "dependencies": ["unknown"]}])
 def test_generated_graph_cannot_bypass_validation(about_project, monkeypatch, invalid):
-    draft = about_project / "dependencies.draft.json"
+    draft = about_project / "app/dependencies.draft.json"
     original = draft.read_bytes()
     data = json.loads(original)
     data["features"][0] = invalid

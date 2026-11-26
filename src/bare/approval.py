@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from bare.errors import ApprovalError
-from bare.project import DRAFT_GRAPH_FILENAME, GRAPH_FILENAME, Project
+from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project
 from bare.snapshot import fingerprint, manifest
 
 RECORD_VERSION = 2
@@ -53,7 +53,7 @@ def approved_inputs(project: Project, change_id: str) -> dict[str, str]:
 def is_approved_input(path: str, change_id: str) -> bool:
     change = f"openspec/changes/{change_id}/"
     return (
-        path in {GRAPH_FILENAME, DRAFT_GRAPH_FILENAME}
+        path in {GRAPH_PATH.as_posix(), DRAFT_GRAPH_PATH.as_posix(), GRAPH_PATH.name, DRAFT_GRAPH_PATH.name}
         or path.startswith("openspec/specs/")
         or (path.startswith(change) and Path(path).name not in UNAPPROVED_FILES)
     )

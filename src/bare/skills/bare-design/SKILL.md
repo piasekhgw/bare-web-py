@@ -11,7 +11,7 @@ If the user explicitly requests a CLI designer model or the context reports a co
 
 ## Design in this session
 
-1. Start with the graph in `dependencies.json`. Prepare a complete target graph with all retained and added modules and direct capability dependencies. Omit removed modules. Keep the capability graph acyclic and keep one draft per branch. Maximize feature independence, keep feature-specific logic local, and use small, cohesive capability contracts. Use `bare design --schema` for the graph format.
+1. Start with the graph path reported by `bare design --json` (normally `app/dependencies.json`). Prepare a complete target graph with all retained and added modules and direct capability dependencies. Omit removed modules. Keep the capability graph acyclic and keep one draft per branch. Maximize feature independence, keep feature-specific logic local, and use small, cohesive capability contracts. Use `bare design --schema` for the graph format.
 2. Scaffold new changes with `openspec new change <change-id>`. Write native OpenSpec proposal, design, tasks and delta specs. Define each module's responsibilities, public exports, feature entrypoints and acceptance scenarios. Keep dependency declarations in the graph. For a change with no spec delta, add `skip_specs: true` to the generated `.openspec.yaml`. Document any new third-party dependencies in `design.md` and have the developer update the application dependency configuration before approval.
 3. Reconcile the graph with the contracts. Submit the full graph through `bare design <change-id> --dependencies <file> --json` or use `--dependencies -` for stdin. Bare validates the graph and OpenSpec artifacts together. Correct validation errors and repeat.
 

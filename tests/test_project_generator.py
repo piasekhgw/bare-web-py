@@ -18,7 +18,7 @@ def test_copies_every_template_file_including_dotfiles(tmp_path):
     assert ".gitignore" in generated
     assert ".python-version" in generated
     assert "app/capabilities/database/migrations/versions/20200101000000_create_set_updated_at_function.py" in generated
-    assert "dependencies.json" in generated
+    assert "app/dependencies.json" in generated
     assert "openspec/changes/archive/.gitkeep" in generated
     assert not [path for path in generated if "__pycache__" in path or path.endswith(".pyc")]
 

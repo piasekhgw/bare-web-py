@@ -57,7 +57,7 @@ def test_material_changes_invalidate_the_approval(about_project, approvals):
     assert caught.value.details == ["openspec/changes/add-about/specs/features/about/spec.md"]
 
 
-@pytest.mark.parametrize("relative", ["dependencies.json", "dependencies.draft.json"])
+@pytest.mark.parametrize("relative", ["app/dependencies.json", "app/dependencies.draft.json"])
 def test_dependency_graphs_are_approved_inputs(about_project, approvals, relative):
     approve(about_project)
     path = about_project / relative
@@ -94,9 +94,9 @@ def test_missing_approval(approvals):
 def test_approved_inputs(about_project):
     inputs = approved_inputs(Project(about_project), "add-about")
 
-    assert "dependencies.json" in inputs
-    assert "dependencies.draft.json" in inputs
-    assert is_approved_input("dependencies.draft.json", "add-about")
+    assert "app/dependencies.json" in inputs
+    assert "app/dependencies.draft.json" in inputs
+    assert is_approved_input("app/dependencies.draft.json", "add-about")
     assert "openspec/specs/features/home/spec.md" in inputs
     assert is_approved_input("openspec/specs/x/spec.md", "add-about")
     assert not is_approved_input("openspec/changes/add-about/tasks.md", "add-about")

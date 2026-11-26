@@ -64,7 +64,7 @@ def roles(runner):
 
 def test_implements_levels_then_features_and_finalizes(about_project):
     approve(about_project)
-    draft = (about_project / "dependencies.draft.json").read_bytes()
+    draft = (about_project / "app/dependencies.draft.json").read_bytes()
     openspec = FakeOpenSpec(about_project)
     commands = Commands()
     progress = []
@@ -105,9 +105,9 @@ def test_implements_levels_then_features_and_finalizes(about_project):
         assert "Greeting text" in task.prompt
         assert "Subresource Integrity" in task.prompt
         assert "STARTTLS" not in task.prompt
-    assert "features/about" in load(root / "dependencies.json").modules
-    assert (root / "dependencies.json").read_bytes() == draft
-    assert not (root / "dependencies.draft.json").exists()
+    assert "features/about" in load(root / "app/dependencies.json").modules
+    assert (root / "app/dependencies.json").read_bytes() == draft
+    assert not (root / "app/dependencies.draft.json").exists()
     assert not list((root / "openspec").rglob("dependencies*.json"))
     assert (root / "openspec" / "specs" / "features" / "about" / "spec.md").is_file()
     assert not (root / "openspec" / "changes" / "add-about").exists()
@@ -118,6 +118,21 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     databases = {env["TEST_DATABASE_URL"] for _, _, env in commands.calls}
     assert "postgresql+psycopg://localhost/acme_test_capabilities_greeting" in databases
     assert "postgresql+psycopg://localhost/acme_test_features_about" in databases
+
+
+def test_promotes_a_legacy_graph_into_app(about_project):
+    project = Project(about_project)
+    for path in (project.graph_path, project.draft_graph_path):
+        path.rename(about_project / path.name)
+    expected = project.draft_graph_path.read_bytes()
+    approve(about_project)
+    implement, _ = implementation(about_project, good)
+
+    assert implement.run("add-about")["archived"]
+    assert (about_project / "app/dependencies.json").read_bytes() == expected
+    assert not (about_project / "dependencies.json").exists()
+    assert not (about_project / "dependencies.draft.json").exists()
+    assert not (about_project / "app/dependencies.draft.json").exists()
 
 
 def test_requires_approval(about_project):
@@ -295,7 +310,7 @@ def test_archive_failure_keeps_current_graph_and_draft_for_retry(about_project, 
 
     def fail_archive(self, change_id):
         assert self.root != about_project
-        assert (self.root / "dependencies.json").read_bytes() == current
+        assert (self.root / "app/dependencies.json").read_bytes() == current
         raise ToolError(f"could not archive {change_id}")
 
     with monkeypatch.context() as patch:
@@ -346,7 +361,7 @@ def test_preserves_verified_output_when_publication_conflicts(about_project):
         implement.run("add-about")
 
     assert code.read_text() == "# Work from the user"
-    assert (about_project / "dependencies.draft.json").is_file()
+    assert (about_project / "app/dependencies.draft.json").is_file()
     output = about_project / ".bare/runs/add-about/final"
     assert (output / "app/features/about/__init__.py").is_file()
-    assert not (output / "dependencies.draft.json").exists()
+    assert not (output / "app/dependencies.draft.json").exists()

@@ -13,7 +13,7 @@ from pydantic import ValidationError as ModelValidationError
 from bare import design, graph, runner
 from bare.errors import UsageError, ValidationError
 from bare.openspec import OpenSpec
-from bare.project import Project, validate_change_id
+from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project, validate_change_id
 
 
 class DeltaFile(BaseModel):
@@ -53,7 +53,9 @@ def prepare(
         with TemporaryDirectory(dir=project.state_dir, prefix="design-") as directory:
             staged = Project(Path(directory))
             staged.openspec_dir.mkdir()
-            copyfile(project.graph_path, staged.graph_path)
+            staged_graph = staged.root / GRAPH_PATH
+            staged_graph.parent.mkdir()
+            copyfile(project.graph_path, staged_graph)
             copytree(project.specs_dir, staged.specs_dir)
             config = project.openspec_dir / "config.yaml"
             if config.is_file():
@@ -86,7 +88,7 @@ def _require_empty_target(project: Project, change_id: str) -> None:
         raise UsageError(f"change {change_id!r} already exists; edit it with the bare-design skill")
     draft = project.draft_graph_path
     if draft.exists() or draft.is_symlink():
-        raise UsageError("dependencies.draft.json already exists; keep one draft graph per branch")
+        raise UsageError(f"{draft.relative_to(project.root)} already exists; keep one draft graph per branch")
 
 
 def _specs(project: Project) -> dict[str, str]:
@@ -161,16 +163,18 @@ def _write(project: Project, change_id: str, bundle: Draft) -> None:
 
 def _publish(project: Project, staged: Project, change_id: str, target: graph.DependencyGraph) -> None:
     _require_empty_target(project, change_id)
-    staged.draft_graph_path.write_text(target.dumps(), encoding="utf-8")
+    source = staged.root / DRAFT_GRAPH_PATH
+    source.write_text(target.dumps(), encoding="utf-8")
+    draft = project.root / DRAFT_GRAPH_PATH
     destination = project.change_dir(change_id)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Publish the graph exclusively so a competing design cannot overwrite it.
-    os.link(staged.draft_graph_path, project.draft_graph_path)
+    os.link(source, draft)
     try:
         if destination.exists() or destination.is_symlink():
             raise UsageError(f"change {change_id!r} already exists")
         staged.change_dir(change_id).rename(destination)
     except BaseException:
-        if project.draft_graph_path.exists() and project.draft_graph_path.samefile(staged.draft_graph_path):
-            project.draft_graph_path.unlink()
+        if draft.exists() and draft.samefile(source):
+            draft.unlink()
         raise

@@ -23,7 +23,7 @@ from bare.design import validate as validate_design
 from bare.errors import ApprovalError, ImplementationError, ToolError
 from bare.graph import Module
 from bare.openspec import OpenSpec
-from bare.project import Project, validate_change_id
+from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project, validate_change_id
 from bare.runner import Runners, Task, TaskResult
 from bare.status import Event, Journal, detail, event_path, render_event
 from bare.workspace import outside_scope, slug, task_database_url, write_scope
@@ -291,6 +291,8 @@ class Implementation:
         paths = []
         files = snapshot.manifest(root)
         for name in files:
+            if name in {GRAPH_PATH.as_posix(), DRAFT_GRAPH_PATH.as_posix()}:
+                continue
             parts = name.split("/")
             if name in shared or parts[0] == "static":
                 paths.append(name)
@@ -494,7 +496,11 @@ class Implementation:
         for id in design.plan.removed:
             shutil.rmtree(root / "openspec" / "specs" / id, ignore_errors=True)
         project = Project(root)
-        project.draft_graph_path.replace(project.graph_path)
+        previous = project.graph_path
+        graph_path = project.root / GRAPH_PATH
+        project.draft_graph_path.replace(graph_path)
+        if previous != graph_path:
+            previous.unlink()
         self.approvals.verify(design.change_id)
         snapshot.publish(self.project.root, run_dir / "baseline", root)
 
