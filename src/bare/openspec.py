@@ -55,6 +55,10 @@ class OpenSpec:
             ["init", "--tools", tool_ids, "--scope", "project", "--no-animation", "--no-copilot-cloud"], check=True
         )
 
+    def new_change(self, change_id: str) -> None:
+        self.check_version()
+        self._run(["new", "change", change_id], check=True)
+
     def validate_change(self, change_id: str) -> list[str]:
         """The issues of `openspec validate --strict`; empty if the change is valid."""
         self.check_version()

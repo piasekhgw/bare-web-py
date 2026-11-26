@@ -21,6 +21,7 @@ from bare.errors import ToolError, UsageError
 from bare.prompts import RESULT_FILE
 
 ROLES = ("tester", "coder", "auditor")
+MODEL_ROLES = ("designer", *ROLES)
 DEFAULT_TIMEOUT = 3600
 STRUCTURED_DESIGNERS = ("codex", "claude")
 # "{prompt}" is replaced by the prompt; without it the prompt goes to stdin.
@@ -138,27 +139,78 @@ class Runners:
 
     implementer: AgentRunner
     auditor: AgentRunner
+    tester: AgentRunner | None = None
 
     def for_role(self, role: str) -> AgentRunner:
-        return self.auditor if role == "auditor" else self.implementer
+        if role == "auditor":
+            return self.auditor
+        if role == "tester" and self.tester is not None:
+            return self.tester
+        return self.implementer
 
 
-def configured(root: Path) -> Runners:
+def configured(
+    root: Path,
+    model: str | None = None,
+    selected_runner: str | None = None,
+    role_models: Mapping[str, str] | None = None,
+) -> Runners:
     """The runners of [tool.bare] in the application's pyproject.toml."""
     config = _configuration(root)
-    runner = config.get("runner", "claude")
-    return Runners(implementer=_runner(config, runner), auditor=_runner(config, config.get("auditor", runner)))
+    name = selected_runner or config.get("runner", "claude")
+    auditor = config.get("auditor", name)
+    tools = installed_tools(root, config)
+    _require_installed(name, tools)
+    _require_installed(auditor, tools)
+    overrides = role_models or {}
+    return Runners(
+        implementer=_runner(config, name, _model_for(config, "coder", overrides.get("coder"), model)),
+        tester=_runner(config, name, _model_for(config, "tester", overrides.get("tester"), model)),
+        auditor=_runner(config, auditor, _model_for(config, "auditor", overrides.get("auditor"), model)),
+    )
 
 
-def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer: str | None = None) -> str:
-    """Ask a coding-agent CLI for schema-constrained output and return its graph JSON."""
+def designer_model(root: Path) -> str | None:
+    return _model_for(_configuration(root), "designer")
+
+
+def _model_for(
+    config: dict[str, Any], role: str, role_override: str | None = None, shared_override: str | None = None
+) -> str | None:
+    for value in (role_override, shared_override, config.get(f"{role}_model"), config.get("model")):
+        if value is not None:
+            if not isinstance(value, str) or not value.strip() or "{prompt}" in value:
+                raise UsageError(f"{role} model must be a nonempty model ID or alias")
+            return value
+    return None
+
+
+def generate_graph(
+    root: Path, prompt: str, schema: dict[str, Any], *, designer: str | None = None, model: str | None = None
+) -> str:
+    """Ask a CLI for a graph with a native output-schema constraint."""
+    return _generate_design_json(root, prompt, schema, designer=designer, model=model, allow_copilot=False)
+
+
+def generate_design(
+    root: Path, prompt: str, schema: dict[str, Any], *, designer: str | None = None, model: str | None = None
+) -> str:
+    """Ask the selected designer to return a complete design."""
+    return _generate_design_json(root, prompt, schema, designer=designer, model=model, allow_copilot=True)
+
+
+def _generate_design_json(
+    root: Path, prompt: str, schema: dict[str, Any], *, designer: str | None, model: str | None, allow_copilot: bool
+) -> str:
     config = _configuration(root)
     name = designer or config.get("designer", config.get("runner", "claude"))
-    if name not in STRUCTURED_DESIGNERS:
+    _require_installed(name, installed_tools(root, config))
+    if name not in STRUCTURED_DESIGNERS and not (name == "copilot" and allow_copilot):
         raise UsageError(
             f"Structured graph generation is unavailable for {name!r}. "
             "Use --designer codex or --designer claude, or set [tool.bare] designer."
         )
+    model = _model_for(config, "designer", model)
     schema_json = json.dumps(schema)
     timeout = _timeout(config)
     with TemporaryDirectory(prefix="bare-design-") as temp:
@@ -170,6 +222,7 @@ def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer:
             command = [
                 "codex",
                 "exec",
+                *_model_args(model),
                 "--ephemeral",
                 "--skip-git-repo-check",
                 "--sandbox",
@@ -180,9 +233,10 @@ def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer:
                 str(output),
                 "-",
             ]
-        else:
+        elif name == "claude":
             command = [
                 "claude",
+                *_model_args(model),
                 "--print",
                 "--no-session-persistence",
                 "--tools",
@@ -194,9 +248,25 @@ def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer:
                 "--json-schema",
                 schema_json,
             ]
+        else:
+            command = [
+                "copilot",
+                *_model_args(model),
+                "--silent",
+                "--disable-builtin-mcps",
+                "--available-tools=glob",
+            ]
         try:
             result = subprocess.run(
-                command, cwd=workdir, input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=timeout
+                command,
+                cwd=workdir,
+                input=f"{prompt}\n\nReturn only JSON matching this schema:\n{schema_json}"
+                if name == "copilot"
+                else prompt,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
             )
         except FileNotFoundError:
             raise ToolError(f"{name} CLI was not found on PATH") from None
@@ -213,6 +283,8 @@ def generate_graph(root: Path, prompt: str, schema: dict[str, Any], *, designer:
                 return output.read_text(encoding="utf-8")
             except (OSError, UnicodeError) as error:
                 raise ToolError(f"codex returned no readable structured graph: {error}") from None
+        if name == "copilot":
+            return result.stdout.strip()
         try:
             envelope = json.loads(result.stdout)
         except ValueError:
@@ -229,7 +301,39 @@ def _configuration(root: Path) -> dict[str, Any]:
         raise UsageError(f"cannot read [tool.bare] from pyproject.toml: {error}") from None
 
 
-def _runner(config: dict[str, Any], name: Any) -> CommandRunner:
+def installed_tools(root: Path, config: dict[str, Any]) -> set[str] | None:
+    if "tools" in config:
+        tools = config["tools"]
+        if (
+            not isinstance(tools, list)
+            or not tools
+            or not all(isinstance(tool, str) and tool in PRESETS for tool in tools)
+        ):
+            raise UsageError("[tool.bare] tools must be a nonempty list of claude, codex or copilot")
+        return set(tools)
+
+    # Earlier versions recorded the integration selection only in OpenSpec's marker.
+    marker = root / ".agents" / "skills" / ".openspec-target"
+    try:
+        lines = marker.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError) as error:
+        raise UsageError(f"cannot read installed tools from {marker}: {error}") from None
+
+    names = {line.strip().partition(" ")[0] for line in lines}
+    if "github-copilot" in names:
+        names.add("copilot")
+    return names.intersection(PRESETS)
+
+
+def _require_installed(name: Any, tools: set[str] | None) -> None:
+    if tools is not None and (not isinstance(name, str) or name not in tools):
+        installed = ", ".join(sorted(tools)) or "(none)"
+        raise UsageError(f"agent {name!r} is not enabled for this project; available tools: {installed}")
+
+
+def _runner(config: dict[str, Any], name: Any, model: str | None) -> CommandRunner:
     custom = config.get("runners", {}).get(name, {}) if isinstance(name, str) else {}
     command = custom.get("command", PRESETS.get(name)) if isinstance(custom, dict) else None  # pyright: ignore[reportUnknownMemberType]
     if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):  # pyright: ignore[reportUnknownVariableType]
@@ -237,7 +341,20 @@ def _runner(config: dict[str, Any], name: Any) -> CommandRunner:
             f"[tool.bare] runner {name!r}: use a preset ({', '.join(PRESETS)}) "
             f'or define [tool.bare.runners.{name}] command = [..., "{{prompt}}"]'
         )
+    if model is not None:
+        if "command" in custom:
+            raise UsageError(f"--model is unavailable for custom runner {name!r}; set its model in its command")
+        flags_start = 2 if name == "codex" else 1
+        command = [*command[:flags_start], *_model_args(model), *command[flags_start:]]
     return CommandRunner(command=list(command), timeout=_timeout(config))  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _model_args(model: str | None) -> list[str]:
+    if model is None:
+        return []
+    if not model.strip() or "{prompt}" in model:
+        raise UsageError("--model requires a valid model ID or alias")
+    return ["--model", model]
 
 
 def _timeout(config: dict[str, Any]) -> int:

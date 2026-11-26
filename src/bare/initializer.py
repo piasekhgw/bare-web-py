@@ -1,14 +1,20 @@
 """`bare init`: a new application from the project template, with OpenSpec
 initialized and the bare skills installed for the selected coding agents."""
 
+import json
+import re
 import shutil
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 
-from bare.errors import UsageError
+from bare.errors import ToolError, UsageError
 from bare.git import Git
 from bare.openspec import BYPASS_SKILLS, OpenSpec
 from bare.project_generator import Error, ProjectGenerator
+from bare.runner import installed_tools
 
 SKILLS_DIR = Path(__file__).parent / "skills"
 # Accepted --tools names -> canonical names (also the [tool.bare] runner presets).
@@ -30,6 +36,7 @@ def initialize(
     *,
     tools: list[str],
     name: str | None = None,
+    models: dict[str, str] | None = None,
     bare_path: str | None = None,
     openspec_factory: Callable[[Path], OpenSpec] = OpenSpec,
     out: Callable[[str], None] = print,
@@ -42,6 +49,8 @@ def initialize(
         name=name or destination.name,
         destination=destination,
         bare_path=bare_path,
+        tools=tools,
+        models=models,
         runner=tools[0],
         # Prefer another agent (model) for the independent audit.
         auditor=tools[1] if len(tools) > 1 else tools[0],
@@ -58,7 +67,7 @@ def initialize(
     removed = _remove_bypass_skills(destination)
     installed = _install_skills(destination, tools)
     if "claude" in tools:
-        (destination / "CLAUDE.md").write_text("@AGENTS.md\n")
+        _write_claude_instructions(destination)
     return {
         "path": str(destination),
         "tools": tools,
@@ -71,6 +80,110 @@ def initialize(
             "design a change with the bare-design skill",
         ],
     }
+
+
+def add_tool(root: Path, tool: str, *, openspec_factory: Callable[[Path], OpenSpec] = OpenSpec) -> dict[str, object]:
+    lock = root / ".bare" / "tools-add.lock"
+    try:
+        lock.mkdir(parents=True)
+    except FileExistsError:
+        raise ToolError(f"tool setup is locked at {lock}; remove the lock only if no setup is running") from None
+    except OSError as error:
+        raise ToolError(f"cannot lock tool setup: {error}") from None
+    try:
+        return _add_tool(root, tool, openspec_factory)
+    finally:
+        lock.rmdir()
+
+
+def _add_tool(root: Path, tool: str, openspec_factory: Callable[[Path], OpenSpec]) -> dict[str, object]:
+    path = root / "pyproject.toml"
+    if path.is_symlink():
+        raise UsageError("cannot safely update a symlinked pyproject.toml")
+    try:
+        source = path.read_bytes().decode("utf-8")
+        project_config = tomllib.loads(source)
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise UsageError(f"cannot read {path}: {error}") from None
+
+    bare_config = project_config.get("tool", {}).get("bare", {})
+    installed = installed_tools(root, bare_config)
+    if installed is None:
+        raise UsageError("cannot determine enabled tools from [tool.bare].tools or the OpenSpec tool selection")
+    if tool in installed:
+        return {"tool": tool, "added": False, "tools": sorted(installed)}
+
+    current_tools = bare_config.get("tools")
+    updated_source = _add_to_toml(source, current_tools, tool, installed)
+    expected_config = project_config.setdefault("tool", {}).setdefault("bare", {})
+    expected_config["tools"] = [tool, *current_tools] if current_tools is not None else sorted(installed | {tool})
+    try:
+        matches = tomllib.loads(updated_source) == project_config
+    except tomllib.TOMLDecodeError:
+        matches = False
+    if not matches:
+        raise UsageError("cannot safely update [tool.bare].tools in pyproject.toml")
+
+    try:
+        skills = _install_skills(root, [tool], preserve_existing=True)
+        if tool == "claude":
+            _write_claude_instructions(root)
+        openspec_factory(root).init([tool])
+        removed = _remove_bypass_skills(root)
+        _publish_config(path, source, updated_source)
+    except OSError as error:
+        raise ToolError(f"cannot set up {tool}: {error}") from None
+    return {
+        "tool": tool,
+        "added": True,
+        "tools": sorted(installed | {tool}),
+        "skills": skills,
+        "removed_openspec_skills": removed,
+    }
+
+
+def _add_to_toml(source: str, existing: list[str] | None, tool: str, installed: set[str]) -> str:
+    header = re.search(r"(?m)^[ \t]*\[tool\.bare\][ \t]*(?:#[^\r\n]*)?", source)
+    newline = "\r\n" if "\r\n" in source else "\n"
+    if existing is None:
+        settings = "tools = " + json.dumps(sorted(installed | {tool}))
+        if header is None:
+            return source + newline + "[tool.bare]" + newline + settings + newline
+        end = header.end()
+        tail = source[end:] or newline
+        return source[:end] + newline + settings + tail
+    if header:
+        tail = source[header.end() :]
+        next_table = re.search(r"(?m)^[ \t]*\[", tail)
+        scope = tail[: next_table.start()] if next_table else tail
+        assignment = re.search(r"""(?m)^[ \t]*(?:tools|"tools"|'tools')[ \t]*=[ \t]*\[""", scope)
+        if assignment:
+            offset = header.end() + assignment.end()
+            return source[:offset] + f'"{tool}", ' + source[offset:]
+    raise UsageError("cannot locate [tool.bare].tools in pyproject.toml")
+
+
+def _publish_config(path: Path, original: str, updated: str) -> None:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+        try:
+            temporary.write(updated.encode("utf-8"))
+            temporary.close()
+            staged.chmod(S_IMODE(path.stat().st_mode))
+            if path.is_symlink() or path.read_bytes() != original.encode("utf-8"):
+                raise ToolError("pyproject.toml changed while enabling the tool; retry with the updated file")
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def _write_claude_instructions(root: Path) -> None:
+    path = root / "CLAUDE.md"
+    try:
+        with path.open("x", encoding="utf-8") as instructions:
+            instructions.write("@AGENTS.md\n")
+    except FileExistsError:
+        pass
 
 
 def _skill_dirs(root: Path) -> list[Path]:
@@ -92,19 +205,22 @@ def _remove_bypass_skills(root: Path) -> list[str]:
     return removed
 
 
-def _install_skills(root: Path, tools: list[str]) -> list[str]:
+def _install_skills(root: Path, tools: list[str], *, preserve_existing: bool = False) -> list[str]:
     """Copies the skills to .agents/skills/ (Codex, Copilot) and links them from .claude/skills/ (Claude Code)."""
     installed: list[str] = []
     for source in sorted(SKILLS_DIR.iterdir()):
         if not (source / "SKILL.md").is_file():
             continue
         target = root / ".agents" / "skills" / source.name
-        shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-        installed.append(target.relative_to(root).as_posix())
+        if not preserve_existing or not (target.exists() or target.is_symlink()):
+            shutil.copytree(
+                source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store")
+            )
+            installed.append(target.relative_to(root).as_posix())
         if "claude" in tools:
             link = root / ".claude" / "skills" / source.name
             link.parent.mkdir(parents=True, exist_ok=True)
-            if not link.exists():
+            if not (link.exists() or link.is_symlink()):
                 link.symlink_to(Path("..") / ".." / ".agents" / "skills" / source.name, target_is_directory=True)
-            installed.append(link.relative_to(root).as_posix())
+                installed.append(link.relative_to(root).as_posix())
     return installed

@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, TextIO
 
-from bare import checker, errors, initializer, runner, status
+from bare import checker, draft, errors, initializer, runner, status
 from bare import design as designs
 from bare import graph as graphs
 from bare.approval import Approvals
@@ -41,7 +41,7 @@ class CLI:
         err: TextIO = sys.stderr,
         cwd: Path | None = None,
         openspec_factory: Callable[[Path], OpenSpec] = OpenSpec,
-        runners_factory: Callable[[Path], runner.Runners] = runner.configured,
+        runners_factory: Callable[[Path, str | None, str | None, dict[str, str]], runner.Runners] = runner.configured,
         command_runner: checker.Runner | None = None,
         approvals_factory: Callable[..., Approvals] = Approvals,
         is_interactive: Callable[[], bool] = lambda: sys.stdin.isatty() and sys.stdout.isatty(),
@@ -91,6 +91,11 @@ class CLI:
             (self.cwd / args.path).resolve(),
             tools=initializer.parse_tools(args.tools),
             name=args.name,
+            models={
+                key: value
+                for key in ("model", *(f"{role}_model" for role in runner.MODEL_ROLES))
+                if (value := getattr(args, key)) is not None
+            },
             bare_path=args.bare_path,
             openspec_factory=self.openspec_factory,
             out=self._progress,
@@ -99,9 +104,19 @@ class CLI:
             self._puts("Next steps:\n" + "\n".join(f"  {step}" for step in data["next"]))  # pyright: ignore[reportGeneralTypeIssues]
         return data, errors.OK
 
+    def _tools(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+        project = find_project(self.cwd.resolve())
+        data = initializer.add_tool(project.root, args.tool, openspec_factory=self.openspec_factory)
+        if not self.json:
+            self._puts(f"Added {args.tool}." if data["added"] else f"{args.tool} is already enabled.")
+        return data, errors.OK
+
     def _design(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-        if args.designer is not None and args.generate is None:
-            raise UsageError("--designer requires --generate")
+        generates = args.draft is not None or args.generate is not None
+        if not generates:
+            for flag in ("designer", "model", "designer_model"):
+                if getattr(args, flag) is not None:
+                    raise UsageError(f"--{flag.replace('_', '-')} requires --generate or --draft")
         if args.schema:
             if args.change_id is not None:
                 raise UsageError("--schema does not take a change ID")
@@ -109,31 +124,51 @@ class CLI:
             if not self.json:
                 self._puts(json.dumps(schema, indent=2))
             return {"schema": schema}, errors.OK
-        source = args.generate if args.generate is not None else args.dependencies
+        source = next((source for source in (args.draft, args.generate, args.dependencies) if source is not None), None)
         if source is not None and args.change_id is None:
-            raise UsageError("--generate and --dependencies require a change ID")
+            raise UsageError("--draft, --generate and --dependencies require a change ID")
         project = find_project(self.cwd)
         context = designs.context(project)
         if args.change_id is None:
+            if configured_model := runner.designer_model(project.root):
+                context["designer_model"] = configured_model
             if not self.json:
                 self._puts(json.dumps(context, indent=2))
             return {"context": context}, errors.OK
         target = None
+        design = None
         if source is not None:
-            project.require_change(args.change_id)
+            if args.draft is None:
+                project.require_change(args.change_id)
             try:
                 submitted = sys.stdin.read() if source == "-" else (self.cwd / source).read_text(encoding="utf-8")
             except (OSError, UnicodeError) as error:
                 raise ValidationError(f"cannot read design input from {source}: {error}") from None
-            label = "stdin" if source == "-" else source
-            if args.generate is not None:
+            selected_model = args.designer_model if args.designer_model is not None else args.model
+            if args.draft is not None:
+                design = draft.prepare(
+                    project,
+                    args.change_id,
+                    submitted,
+                    openspec_factory=self.openspec_factory,
+                    designer=args.designer,
+                    model=selected_model,
+                )
+                context = designs.context(project)
+            elif args.generate is not None:
                 prompt = designs.graph_prompt(project, args.change_id, submitted)
                 submitted = runner.generate_graph(
-                    project.root, prompt, graphs.DependencyGraph.model_json_schema(), designer=args.designer
+                    project.root,
+                    prompt,
+                    graphs.DependencyGraph.model_json_schema(),
+                    designer=args.designer,
+                    model=selected_model,
                 )
-                label = "structured graph output"
-            target = graphs.parse(submitted, source=label)
-        design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
+                target = graphs.parse(submitted, source="structured graph output")
+            else:
+                target = graphs.parse(submitted, source="stdin" if source == "-" else source)
+        if design is None:
+            design = designs.validate(project, self.openspec_factory(project.root), args.change_id, target=target)
         if target is not None:
             path = project.draft_graph_path
             serialized = design.target.dumps().encode("utf-8")
@@ -178,7 +213,12 @@ class CLI:
         implementation = Implementation(
             project,
             openspec=self.openspec_factory(project.root),
-            runners=self.runners_factory(project.root),
+            runners=self.runners_factory(
+                project.root,
+                args.model,
+                args.runner,
+                {role: model for role in runner.ROLES if (model := getattr(args, f"{role}_model")) is not None},
+            ),
             approvals=self.approvals_factory(project),
             command_runner=self.command_runner,
             out=self._progress,
@@ -280,6 +320,13 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--tools", help="coding agents: claude, codex, copilot (comma-separated)")
     init.add_argument("--name", help="the project name (default: the directory name)")
     init.add_argument("--bare-path", help="use a local bare-py checkout as the dev dependency")
+    _model_arguments(init, runner.MODEL_ROLES, "default model for all roles in this project")
+
+    tools = command("tools", "manage coding-agent integrations in an existing application")
+    tool_commands = tools.add_subparsers(dest="tool_command", required=True)
+    add_tool = tool_commands.add_parser("add", help="enable another coding-agent integration")
+    add_tool.add_argument("tool", choices=initializer.TOOL_ORDER)
+    add_tool.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print one JSON result")
 
     design = command("design", "design context; with a change id: validate the change and print its plan")
     design.add_argument("change_id", nargs="?")
@@ -291,13 +338,19 @@ def _parser() -> argparse.ArgumentParser:
     design_input.add_argument(
         "--generate", metavar="BRIEF", help="generate a structured target graph from a design brief (use - for stdin)"
     )
-    design.add_argument("--designer", choices=runner.STRUCTURED_DESIGNERS, help="agent CLI for --generate")
+    design_input.add_argument(
+        "--draft", metavar="BRIEF", help="design the graph and OpenSpec artifacts for a new change (use - for stdin)"
+    )
+    design.add_argument("--designer", choices=runner.PRESETS, help="agent CLI for design generation")
+    _model_arguments(design, ("designer",), "model for design generation")
 
     approve = command("approve", "a human approves a validated change (interactive terminal only)")
     approve.add_argument("change_id")
 
     implement = command("implement", "implement an approved change, or resume its previous run")
     implement.add_argument("change_id")
+    implement.add_argument("--runner", choices=runner.PRESETS, help="use an agent enabled for this project")
+    _model_arguments(implement, runner.ROLES, "default model for tester, coder and auditor in this run")
     implement.add_argument("--jobs", type=int, default=None, help="parallel module tasks (default: up to 4)")
     implement.add_argument("--max-attempts", type=int, default=3, help="coder attempts per module (default: 3)")
 
@@ -313,6 +366,20 @@ def _parser() -> argparse.ArgumentParser:
 
     commands.add_parser("version", help="print the bare-py version")
     return parser
+
+
+def _model_arguments(parser: argparse.ArgumentParser, roles: tuple[str, ...], shared_help: str) -> None:
+    parser.add_argument("--model", metavar="MODEL", type=_model_id, help=shared_help)
+    for role in roles:
+        parser.add_argument(
+            f"--{role}-model", metavar="MODEL", type=_model_id, help=f"model ID or alias for the {role}"
+        )
+
+
+def _model_id(value: str) -> str:
+    if not value.strip() or not value.isprintable() or "{prompt}" in value:
+        raise argparse.ArgumentTypeError("expected a nonempty model ID or alias")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:

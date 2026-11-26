@@ -5,7 +5,7 @@ description: Execute an approved bare-py change using the deterministic CLI sche
 
 # Implement
 
-Read the application's `AGENTS.md` and identify the intended OpenSpec change. Run `bare implement <change-id>` with your terminal tool so the developer can see progress from the same invocation. Use `uv run bare implement <change-id>` if `bare` is installed in the project's uv environment. The CLI verifies human approval and the baseline before running implementation.
+Read the application's `AGENTS.md` and identify the intended OpenSpec change. Run `bare implement <change-id>` with your terminal tool so the developer can see progress from the same invocation. Use `uv run bare implement <change-id>` if `bare` is installed in the project's uv environment. Pass an explicitly requested runner with `--runner` and a shared model ID or alias with `--model`. Forward role overrides using `--tester-model`, `--coder-model` or `--auditor-model`. The runner must be one of the tools enabled for the project. The CLI verifies human approval and the baseline before running implementation.
 
 The CLI schedules modules from the approved dependency graph and supplies each task with the effective OpenSpec for its module and its direct dependencies.
 

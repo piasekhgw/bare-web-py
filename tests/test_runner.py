@@ -7,7 +7,7 @@ import pytest
 
 from bare.errors import ToolError, UsageError
 from bare.graph import DependencyGraph
-from bare.runner import PRESETS, CommandRunner, Task, configured, generate_graph
+from bare.runner import PRESETS, CommandRunner, Task, configured, generate_design, generate_graph
 from bare.workspace import outside_scope, task_database_url, write_scope
 
 AGENT = """
@@ -71,18 +71,120 @@ def test_invalid_runner_configuration(tmp_path, config):
         configured(tmp_path)
 
 
+@pytest.mark.parametrize("name", PRESETS)
+def test_model_override_for_builtin_runners(tmp_path, name):
+    (tmp_path / "pyproject.toml").write_text(f'[tool.bare]\nrunner = "{name}"\n')
+
+    runners = configured(tmp_path, "test-model")
+
+    start, flags = (["codex", "exec"], PRESETS[name][2:]) if name == "codex" else ([name], PRESETS[name][1:])
+    expected = [*start, "--model", "test-model", *flags]
+    assert runners.for_role("tester").command == expected
+    assert runners.for_role("coder").command == expected
+    assert runners.for_role("auditor").command == expected
+    assert "--model" not in PRESETS[name]
+
+
+def test_runner_override_uses_only_tools_selected_at_init(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.bare]\ntools = ["claude", "copilot"]\nrunner = "claude"\nauditor = "claude"\n'
+    )
+
+    runners = configured(tmp_path, "test-model", "copilot")
+
+    assert runners.implementer.command[:3] == ["copilot", "--model", "test-model"]
+    assert runners.auditor.command[:3] == ["claude", "--model", "test-model"]
+    with pytest.raises(UsageError, match="agent 'codex' is not enabled"):
+        configured(tmp_path, selected_runner="codex")
+
+
+def test_configured_auditor_and_designer_must_be_selected_at_init(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.bare]\ntools = ["codex"]\nrunner = "codex"\nauditor = "claude"\n')
+
+    with pytest.raises(UsageError, match="agent 'claude' is not enabled"):
+        configured(tmp_path)
+    with pytest.raises(UsageError, match="agent 'claude' is not enabled"):
+        generate_graph(tmp_path, "Brief", DependencyGraph.model_json_schema(), designer="claude")
+
+
+def test_legacy_projects_use_the_openspec_tool_selection(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\n')
+    marker = tmp_path / ".agents" / "skills" / ".openspec-target"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("claude own-files\ngithub-copilot\n")
+
+    assert configured(tmp_path).implementer.command == PRESETS["copilot"]
+    assert configured(tmp_path, selected_runner="claude").implementer.command == PRESETS["claude"]
+    with pytest.raises(UsageError, match="agent 'codex' is not enabled"):
+        configured(tmp_path, selected_runner="codex")
+
+
+def test_shared_model_applies_to_distinct_auditor_and_can_be_overridden(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\nauditor = "codex"\n')
+
+    runners = configured(tmp_path, "test-model")
+
+    assert runners.implementer.command[:3] == ["copilot", "--model", "test-model"]
+    assert runners.auditor.command[:4] == ["codex", "exec", "--model", "test-model"]
+    distinct = configured(tmp_path, "test-model", role_models={"auditor": "audit-model"})
+    assert distinct.auditor.command[:4] == ["codex", "exec", "--model", "audit-model"]
+
+
+def test_role_models_resolve_in_priority_order(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.bare]\nrunner = "claude"\nmodel = "sonnet"\ntester_model = "haiku"\n'
+    )
+    defaults = configured(tmp_path)
+    assert defaults.for_role("tester").command[:3] == ["claude", "--model", "haiku"]
+    assert defaults.for_role("coder").command[:3] == ["claude", "--model", "sonnet"]
+
+    run = configured(tmp_path, "opus", role_models={"coder": "coding"})
+    assert run.for_role("tester").command[:3] == ["claude", "--model", "opus"]
+    assert run.for_role("coder").command[:3] == ["claude", "--model", "coding"]
+    assert run.for_role("auditor").command[:3] == ["claude", "--model", "opus"]
+
+
+def test_copilot_complete_design_uses_the_configured_designer_model(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.bare]\nrunner = "copilot"\nmodel = "sonnet"\ndesigner_model = "opus"\n'
+    )
+
+    def run(command, *, input, **kwargs):
+        assert command[:3] == ["copilot", "--model", "opus"]
+        assert input.startswith("Design brief")
+        assert '"type": "object"' in input
+        return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert generate_design(tmp_path, "Design brief", {"type": "object"}) == "{}"
+
+
+def test_model_override_reports_custom_runner(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.bare]\nrunner = "mine"\n[tool.bare.runners.mine]\ncommand = ["my-agent", "{prompt}"]\n'
+    )
+
+    with pytest.raises(UsageError, match="unavailable for custom runner"):
+        configured(tmp_path, "test-model")
+
+
 def test_presets_take_the_prompt_as_an_argument():
     assert all("{prompt}" in command for command in PRESETS.values())
 
 
 @pytest.mark.parametrize("designer", ["codex", "claude"])
-def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, designer):
+@pytest.mark.parametrize("model", [None, "test-model"])
+def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, designer, model):
     (tmp_path / "pyproject.toml").write_text(f'[tool.bare]\nrunner = "copilot"\ndesigner = "{designer}"\n')
     schema = DependencyGraph.model_json_schema()
     graph = {"features": [], "capabilities": []}
 
     def run(command, *, cwd, input, **kwargs):
         assert command[0] == designer
+        if model is None:
+            assert "--model" not in command
+        else:
+            assert command[command.index("--model") + 1] == model
         assert cwd != tmp_path
         assert input == "Graph design brief"
         if designer == "codex":
@@ -97,7 +199,7 @@ def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, des
         return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert json.loads(generate_graph(tmp_path, "Graph design brief", schema)) == graph
+    assert json.loads(generate_graph(tmp_path, "Graph design brief", schema, model=model)) == graph
 
 
 def test_graph_generation_reports_a_missing_structured_result(tmp_path, monkeypatch):

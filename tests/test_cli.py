@@ -3,7 +3,7 @@ import json
 from importlib.metadata import version
 
 import pytest
-from conftest import FakeOpenSpec, approve
+from conftest import ABOUT, FakeOpenSpec, approve
 from test_scheduler import Commands, good
 
 from bare import errors, runner
@@ -22,12 +22,41 @@ def run_cli(*argv, cwd, interactive=False, answer="", runner=None):
         err=err,
         cwd=cwd,
         openspec_factory=FakeOpenSpec,
-        runners_factory=lambda root: Runners(fake, fake),
+        runners_factory=lambda root, model, selected, roles: Runners(fake, fake),
         command_runner=Commands(),
         is_interactive=lambda: interactive,
         prompt=lambda _: answer,
     )
     return cli.run(list(argv)), out.getvalue(), err.getvalue()
+
+
+def test_design_model_requires_generation(tmp_path):
+    status, out, _ = run_cli("design", "--model", "test-model", "--json", cwd=tmp_path)
+
+    assert status == errors.USAGE
+    assert json.loads(out)["errors"] == ["--model requires --generate or --draft"]
+
+
+def test_implement_passes_model_to_runner_configuration(about_project):
+    calls = []
+
+    def configure(root, model, selected, roles):
+        calls.append((root, model, selected, roles))
+        fake = FakeRunner(good)
+        return Runners(fake, fake)
+
+    cli = CLI(
+        cwd=about_project,
+        out=io.StringIO(),
+        err=io.StringIO(),
+        openspec_factory=FakeOpenSpec,
+        runners_factory=configure,
+    )
+    status = cli.run(
+        ["implement", "add-about", "--runner", "copilot", "--model", "test-model", "--coder-model", "coding"]
+    )
+    assert status == errors.APPROVAL
+    assert calls == [(about_project, "test-model", "copilot", {"coder": "coding"})]
 
 
 def test_version_and_help(tmp_path):
@@ -56,7 +85,9 @@ def test_init_creates_the_application_with_skills(tmp_path):
     assert "uv sync" in out
     assert (root / "app" / "main.py").is_file()
     assert (root / ".git").is_dir()
-    assert 'runner = "claude"\nauditor = "codex"\n' in (root / "pyproject.toml").read_text()
+    config = (root / "pyproject.toml").read_text()
+    assert 'tools = ["claude", "codex"]' in config
+    assert 'runner = "claude"\nauditor = "codex"\n' in config
     assert (root / ".agents" / "skills" / "bare-design" / "SKILL.md").is_file()
     assert (root / ".claude" / "skills" / "bare-implement" / "SKILL.md").is_file()
     assert (root / "CLAUDE.md").read_text() == "@AGENTS.md\n"
@@ -64,6 +95,78 @@ def test_init_creates_the_application_with_skills(tmp_path):
     for skill in ("openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"):
         assert not (root / ".agents" / "skills" / skill).exists()
         assert not (root / ".claude" / "skills" / skill).is_symlink()
+
+
+def test_tools_add_preserves_project_configuration_and_is_idempotent(tmp_path):
+    assert run_cli("init", "shop", "--tools", "codex", cwd=tmp_path)[0] == errors.OK
+    root = tmp_path / "shop"
+    config = root / "pyproject.toml"
+    original = config.read_text().replace('tools = ["codex"]', 'tools = [ # enabled tools\n    "codex",\n]')
+    config.write_text(original)
+    skills = root / ".agents" / "skills"
+    shared_skill = skills / "bare-design" / "SKILL.md"
+    shared_skill.write_text("Custom design skill")
+    claude_instructions = root / "CLAUDE.md"
+    claude_instructions.write_text("Custom Claude instructions")
+
+    status, out, _ = run_cli("tools", "add", "claude", "--json", cwd=root / "app")
+
+    assert status == errors.OK
+    assert json.loads(out)["tools"] == ["claude", "codex"]
+    assert config.read_text() == original.replace("tools = [", 'tools = ["claude", ')
+    assert (root / ".claude" / "skills" / "bare-design" / "SKILL.md").read_text() == "Custom design skill"
+    assert claude_instructions.read_text() == "Custom Claude instructions"
+    assert (skills / "openspec-propose" / "SKILL.md").is_file()
+    for skill in ("openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"):
+        assert not (skills / skill).exists()
+        assert not (root / ".claude" / "skills" / skill).is_symlink()
+    assert runner.configured(root, selected_runner="claude").implementer.command[0] == "claude"
+
+    updated = config.read_bytes()
+    status, out, _ = run_cli("tools", "add", "claude", "--json", cwd=root)
+    assert status == errors.OK
+    assert json.loads(out)["added"] is False
+    assert config.read_bytes() == updated
+
+
+def test_tools_add_migrates_legacy_selection(tmp_path):
+    assert run_cli("init", "shop", "--tools", "codex", cwd=tmp_path)[0] == errors.OK
+    root = tmp_path / "shop"
+    config = root / "pyproject.toml"
+    config.write_text(config.read_text().replace('tools = ["codex"]\n', ""))
+    (root / ".agents" / "skills" / ".openspec-target").write_text("codex\n")
+
+    status, out, _ = run_cli("tools", "add", "copilot", "--json", cwd=root)
+
+    assert status == errors.OK
+    assert json.loads(out)["tools"] == ["codex", "copilot"]
+    assert runner.configured(root).implementer.command[0] == "codex"
+    assert runner.configured(root, selected_runner="copilot").implementer.command[0] == "copilot"
+
+
+def test_init_records_model_defaults(tmp_path):
+    status, _, _ = run_cli(
+        "init",
+        "shop",
+        "--tools",
+        "claude",
+        "--model",
+        "sonnet",
+        "--designer-model",
+        "opus",
+        "--tester-model",
+        "haiku",
+        cwd=tmp_path,
+    )
+
+    root = tmp_path / "shop"
+    assert status == errors.OK
+    assert runner.designer_model(root) == "opus"
+    assert runner.configured(root).for_role("tester").command[:3] == ["claude", "--model", "haiku"]
+    assert runner.configured(root).for_role("coder").command[:3] == ["claude", "--model", "sonnet"]
+    status, out, _ = run_cli("design", "--json", cwd=root)
+    assert status == errors.OK
+    assert json.loads(out)["context"]["designer_model"] == "opus"
 
 
 def test_init_without_claude_writes_no_claude_files(tmp_path):
@@ -302,6 +405,70 @@ def test_design_submits_and_serializes_a_target(about_project):
     assert graph.read_bytes() == original
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_design_draft_validates_both_artifacts_before_publication(project, monkeypatch, valid):
+    fixture = ABOUT / "change"
+    spec = fixture / "specs/features/about/spec.md"
+    greeting = fixture / "specs/capabilities/greeting/spec.md"
+    payload = {
+        "graph": json.loads((ABOUT / "dependencies.draft.json").read_text()),
+        "proposal": "# Proposal\n",
+        "design": "# Design\n",
+        "tasks": "- [ ] Implement About\n",
+        "specs": [
+            {"kind": "features", "name": "about" if valid else "wrong", "markdown": spec.read_text()},
+            {"kind": "capabilities", "name": "greeting", "markdown": greeting.read_text()},
+        ],
+    }
+
+    def generate(root, prompt, schema, *, designer, model):
+        assert root == project
+        assert designer == "copilot"
+        assert model == "opus"
+        assert "First design the full target dependency graph" in prompt
+        assert "Then write proposal.md" in prompt
+        assert "Add an about page" in prompt
+        assert set(schema["required"]) == set(payload)
+        return json.dumps(payload)
+
+    monkeypatch.setattr(runner, "generate_design", generate)
+    monkeypatch.setattr("sys.stdin", io.StringIO("Add an about page"))
+    status, out, _ = run_cli(
+        "design",
+        "add-about",
+        "--draft",
+        "-",
+        "--designer",
+        "copilot",
+        "--model",
+        "sonnet",
+        "--designer-model",
+        "opus",
+        "--json",
+        cwd=project,
+    )
+
+    path = project / "openspec/changes/add-about"
+    graph = project / "dependencies.draft.json"
+    if valid:
+        assert status == errors.OK
+        assert json.loads(graph.read_text()) == payload["graph"]
+        assert (path / "specs/features/about/spec.md").read_text() == spec.read_text()
+        assert json.loads(out)["approval"]["approved"] is False
+    else:
+        assert status == errors.CHECK_FAILED
+        assert not path.exists()
+        assert not graph.exists()
+
+
+def test_design_draft_does_not_replace_existing_changes(about_project, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("Replace the design"))
+    status, out, _ = run_cli("design", "add-about", "--draft", "-", "--json", cwd=about_project)
+
+    assert status == errors.USAGE
+    assert "already exists" in json.loads(out)["errors"][0]
+
+
 def test_design_generates_and_validates_a_structured_draft(about_project, monkeypatch):
     draft = about_project / "dependencies.draft.json"
     expected = json.loads(draft.read_text())
@@ -309,9 +476,10 @@ def test_design_generates_and_validates_a_structured_draft(about_project, monkey
     baseline = (about_project / "dependencies.json").read_bytes()
     monkeypatch.setattr("sys.stdin", io.StringIO("Reuse the shared UI layout for the About page."))
 
-    def generate(root, prompt, schema, *, designer):
+    def generate(root, prompt, schema, *, designer, model):
         assert root == about_project
         assert designer == "codex"
+        assert model == "test-model"
         assert schema == DependencyGraph.model_json_schema()
         assert "Reuse the shared UI layout" in prompt
         assert '"name": "home"' in prompt
@@ -321,7 +489,16 @@ def test_design_generates_and_validates_a_structured_draft(about_project, monkey
 
     monkeypatch.setattr(runner, "generate_graph", generate)
     status, out, _ = run_cli(
-        "design", "add-about", "--generate", "-", "--designer", "codex", "--json", cwd=about_project
+        "design",
+        "add-about",
+        "--generate",
+        "-",
+        "--designer",
+        "codex",
+        "--model",
+        "test-model",
+        "--json",
+        cwd=about_project,
     )
 
     assert status == errors.OK

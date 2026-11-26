@@ -10,11 +10,13 @@
 
 ## CLI and integration
 
-- `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec and install skills for the selected coding agents.
+- `bare init [--tools <tools>]`: bootstrap a project from `src/bare/template/`, initialize OpenSpec, install skills and record the selected coding agents in `[tool.bare].tools`. Optional `--model` and role-specific flags record project defaults.
+- `bare tools add <tool>`: enable another coding-agent integration in an existing project and retain the configured runner and auditor.
+- `bare design <change-id> --draft <brief-file>`: have one designer prepare the target graph and then the OpenSpec artifacts for a new change. Validate both before publishing. Use `--designer-model <model>` to override the designer model.
 - `bare design --schema`: output the JSON Schema generated from the strict Pydantic dependency graph models.
 - `bare design [<change-id>]`: provide design context, validate OpenSpec artifacts and the target graph, and compute the execution plan from the current root graph (`dependencies.json`) and draft (`dependencies.draft.json`). Use `--dependencies <file>` to submit target JSON for validation and CLI serialization.
-- `bare design <change-id> --generate <brief-file>`: ask the configured designer for the complete target graph with the generated JSON Schema as a native output constraint, then validate and save it. Use `--designer codex` or `--designer claude` to select the agent CLI.
-- `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization. Stream role, check and module progress during execution.
+- `bare design <change-id> --generate <brief-file>`: ask the configured designer for the complete target graph with the generated JSON Schema as a native output constraint, then validate and save it. Use `--designer codex` or `--designer claude` to select a designer enabled for the project and `--model <model>` to select its model for this run.
+- `bare implement <change-id>`: verify approval and run the scheduler, verification and finalization. Stream role, check and module progress during execution. Use `--runner <tool>` to select a tool enabled for the project. Override models with `--model` or the role-specific flags `--tester-model`, `--coder-model` and `--auditor-model`.
 - `bare status <change-id> [--watch]`: show the latest implementation by module, role and attempt across all runners. With `--watch`, follow events until Ctrl+C. Add `--json` to get a snapshot or a JSONL stream while watching. The latest run is recorded at `.bare/status/<change-id>.jsonl` and remains readable after finalization.
 - `bare check [module]`: rerun deterministic checks independently.
 

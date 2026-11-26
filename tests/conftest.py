@@ -101,6 +101,11 @@ class FakeOpenSpec(OpenSpec):
                 link.symlink_to(Path("..") / ".." / ".agents" / "skills" / skill)
         (self.root / "openspec" / "specs").mkdir(parents=True, exist_ok=True)
 
+    def new_change(self, change_id: str) -> None:
+        change = self.root / "openspec" / "changes" / change_id
+        change.mkdir(parents=True)
+        (change / ".openspec.yaml").write_text("schema: spec-driven\n")
+
     def validate_change(self, change_id: str) -> list[str]:
         return list(self.issues)
 
