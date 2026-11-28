@@ -15,6 +15,29 @@ from bare.errors import ToolError
 from bare.project import Project, validate_change_id
 
 Event = dict[str, Any]
+METADATA = ("runner", "requested_model", "model", "usage", "model_usage")
+ROLE_COLORS = {"tester": "36", "coder": "34", "auditor": "35"}
+STATUS_COLORS = {
+    "waiting": "2",
+    "pending": "2",
+    "running": "36",
+    "done": "32",
+    "passed": "32",
+    "accepted": "32",
+    "failed": "31",
+    "rejected": "31",
+    "interrupted": "33",
+    "blocked": "33",
+    "needs_design": "33",
+}
+TOKEN_LABELS = {
+    "reported_total_tokens": "reported total",
+    "input_tokens": "in",
+    "output_tokens": "out",
+    "cache_read_tokens": "cache read",
+    "cache_write_tokens": "cache write",
+    "reasoning_tokens": "reasoning",
+}
 
 
 def event_path(project: Project, change_id: str) -> Path:
@@ -136,6 +159,7 @@ def snapshot(path: Path, change: str) -> dict[str, Any]:
                     "attempt": event["attempt"],
                     "status": event["status"],
                     "detail": event.get("detail", ""),
+                    **{key: event[key] for key in METADATA if key in event},
                 }
             case "check_started" | "check_finished":
                 check = {"stage": event["stage"], "status": event["status"]}
@@ -202,47 +226,74 @@ def _with_detail(text: str, message: str) -> str:
     return f"{text} ({message})" if message else text
 
 
-def render_event(event: Event) -> str | None:
+def _color(value: str, code: str | None, enabled: bool) -> str:
+    return f"\x1b[{code}m{value}\x1b[0m" if enabled and code else value
+
+
+def _status_line(label: str, state: str, color: bool) -> str:
+    return f"{label}: {_color(state, STATUS_COLORS.get(state), color)}"
+
+
+def _task_line(prefix: str, role: str, data: Event, color: bool) -> str:
+    role = _color(role, ROLE_COLORS.get(role), color)
+    line = _status_line(f"{prefix}{role} (attempt {data['attempt']})", data["status"], color)
+    metadata = []
+    if model := data.get("model"):
+        metadata.append(f"model {detail(model)}")
+    elif requested := data.get("requested_model"):
+        metadata.append(f"requested model {detail(requested)}")
+    elif runner := data.get("runner"):
+        pending = "awaiting model info" if data["status"] == "running" else "model unavailable"
+        metadata.append(f"{detail(runner)} · {pending}")
+    if usage := data.get("usage"):
+        counts = [f"{usage[key]:,} {label}" for key, label in TOKEN_LABELS.items() if key in usage]
+        if counts:
+            metadata.append(f"tokens {', '.join(counts)}")
+    elif data.get("runner") and data["status"] != "running":
+        metadata.append("tokens unavailable")
+    if metadata:
+        line += _color(f" [{'; '.join(metadata)}]", "2", color)
+    return _with_detail(line, data.get("detail", ""))
+
+
+def render_event(event: Event, *, color: bool = False) -> str | None:
     match event.get("event"):
         case "run_started":
-            return f"{event['change']}: running"
+            return _status_line(event["change"], "running", color)
         case "plan":
-            lines = [f"  {id}: {status}" for id, status in event["modules"].items()]
+            lines = [_status_line(f"  {id}", state, color) for id, state in event["modules"].items()]
             if baseline := event.get("baseline"):
                 lines.insert(0, f"Approved baseline {baseline[:12]}")
             return "\n".join(lines) or None
         case "phase":
-            return _phase(event)
+            return _color(_phase(event), "1;36", color)
         case "task_started" | "task_finished":
-            return _with_detail(
-                f"  {event['module']} / {event['role']} (attempt {event['attempt']}): {event['status']}",
-                event.get("detail", ""),
-            )
+            return _task_line(f"  {event['module']} / ", event["role"], event, color)
         case "check_started" | "check_finished":
             module = event.get("module") or "project"
-            return _with_detail(f"  {module} / {event['stage']}: {event['status']}", event.get("detail", ""))
+            line = _status_line(f"  {module} / {event['stage']}", event["status"], color)
+            return _with_detail(line, event.get("detail", ""))
         case "module_finished":
-            return _with_detail(f"  {event['module']}: {event['status']}", event.get("detail", ""))
+            return _with_detail(_status_line(f"  {event['module']}", event["status"], color), event.get("detail", ""))
         case "run_finished":
             if event["status"] == "done" and event.get("archived"):
-                return f"Implemented and archived {event['change']}."
-            return _with_detail(f"{event['change']}: {event['status']}", event.get("detail", ""))
+                return _color(f"Implemented and archived {event['change']}.", "32", color)
+            return _with_detail(_status_line(event["change"], event["status"], color), event.get("detail", ""))
     return None
 
 
-def render_snapshot(state: dict[str, Any]) -> Iterator[str]:
-    yield _with_detail(f"{state['change']}: {state['status']}", state.get("detail", ""))
+def render_snapshot(state: dict[str, Any], *, color: bool = False) -> Iterator[str]:
+    yield _with_detail(_status_line(state["change"], state["status"], color), state.get("detail", ""))
     if "phase" in state:
-        yield _phase(state)
+        yield _color(_phase(state), "1;36", color)
     if check := state.get("check"):
-        yield f"  project / {check['stage']}: {check['status']}"
+        yield _status_line(f"  project / {check['stage']}", check["status"], color)
     for id, module in state["modules"].items():
-        yield _with_detail(f"  {id}: {module['status']}", module.get("detail", ""))
+        yield _with_detail(_status_line(f"  {id}", module["status"], color), module.get("detail", ""))
         for role, task in module["tasks"].items():
-            text = f"    {role} (attempt {task['attempt']}): {task['status']}"
-            yield _with_detail(text, task["detail"])
+            yield _task_line("    ", role, task, color)
         if check := module.get("check"):
-            yield f"    {check['stage']}: {check['status']}"
+            yield _status_line(f"    {check['stage']}", check["status"], color)
 
 
 def _phase(data: Event) -> str:

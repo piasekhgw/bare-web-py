@@ -11,10 +11,7 @@ import os
 from pathlib import Path
 
 os.environ["APP_ENV"] = "test"
-
-from app.capabilities.database.config import default_database_url  # noqa: E402
-
-os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or default_database_url("test")
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "")
 
 import httpx  # noqa: E402
 import psycopg  # noqa: E402
@@ -42,7 +39,7 @@ def alembic_config(database_url: str) -> Config:
 
 def _maintenance_url(database_url: str) -> tuple[str, str]:
     url = make_url(database_url)
-    assert url.database, f"DATABASE_URL names no database: {database_url}"
+    assert url.database, "The test database URL must name a database"
     return url.set(drivername="postgresql", database="postgres").render_as_string(hide_password=False), url.database
 
 

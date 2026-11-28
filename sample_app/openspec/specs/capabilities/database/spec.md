@@ -17,23 +17,34 @@ The capability SHALL export `Session`, an `async_sessionmaker[AsyncSession]` bou
 - **WHEN** `get_session()` is iterated
 - **THEN** it yields one `AsyncSession` that can execute statements
 
+### Requirement: Confidential database errors
+The database capability SHALL omit bound parameter values from SQLAlchemy's formatted statement errors.
+
+#### Scenario: Statement errors omit bound parameter values
+- **WHEN** a statement with a bound value fails through `Session()`
+- **THEN** SQLAlchemy's parameter section does not include that value
+
 ### Requirement: Database URL
-The database URL SHALL be read from `DATABASE_URL` and normalized to the `postgresql+psycopg` scheme; without `DATABASE_URL` the local database `<app name>_<APP_ENV>` SHALL be used.
+`DATABASE_URL` SHALL accept PostgreSQL URLs with the `postgres` or `postgresql` scheme, with or without a driver suffix. The application and Alembic SHALL use `psycopg`, preserving the URL's connection components and options. A nonempty URL with a different scheme or without a scheme separator SHALL be rejected without displaying the configured value. When `DATABASE_URL` is unset or empty, the local database `<database name>_<APP_ENV>` SHALL be used, where `<database name>` is the project name with hyphens replaced by underscores.
 
 #### Scenario: A postgres URL uses psycopg
-- **WHEN** `DATABASE_URL` is `postgres://user@db.example.com/app` or `postgresql://user@db.example.com/app`
-- **THEN** the URL used is `postgresql+psycopg://user@db.example.com/app`
+- **WHEN** `DATABASE_URL` names a PostgreSQL database, including when it selects a driver such as `asyncpg`
+- **THEN** the application uses the `postgresql+psycopg` scheme with the same connection components and options
+
+#### Scenario: An unsupported database URL is rejected
+- **WHEN** `DATABASE_URL` specifies a different database or omits the scheme separator
+- **THEN** configuration fails without displaying the supplied value
 
 #### Scenario: The local default
 - **WHEN** `DATABASE_URL` is not set and `APP_ENV` is `development`
-- **THEN** the URL used is `postgresql+psycopg://localhost/<app name>_development`
+- **THEN** the URL used is `postgresql+psycopg://localhost/<database name>_development`
 
 ### Requirement: Declarative base
-`Base` SHALL be the SQLAlchemy declarative base of every model, with deterministic names for indexes, unique, check, foreign key and primary key constraints.
+`Base` SHALL be the SQLAlchemy declarative base of every model. A model author can declare indexes and primary key, unique, foreign key and check constraints without supplying names. The same declarations allow migrations to address the same objects consistently.
 
-#### Scenario: Constraint names follow the naming convention
-- **WHEN** a table with a primary key, a unique column and a foreign key is declared on `Base`
-- **THEN** the constraints are named `pk_<table>`, `uq_<table>_<column>` and `fk_<table>_<column>_<referred table>`
+#### Scenario: An unnamed check can be created and removed
+- **WHEN** a migration creates a table with unnamed checks and then removes one of them
+- **THEN** PostgreSQL enforces both checks before removal and continues enforcing the remaining check afterwards
 
 ### Requirement: Migrations
 Migrations SHALL form a single chain of files named `<UTC timestamp YYYYMMDDHHMMSS>_<snake_case>.py` that upgrades an empty PostgreSQL database to head, downgrades it to base and renders as offline SQL.

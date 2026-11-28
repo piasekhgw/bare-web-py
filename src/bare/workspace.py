@@ -12,11 +12,9 @@ def slug(module_id: str) -> str:
 
 
 def write_scope(role: str, module_id: str) -> tuple[str, ...]:
-    """The path prefixes a task may change: testers its tests, coders its code, auditors nothing."""
-    if role == "tester":
-        return (f"tests/{module_id}/",)
+    """The path prefixes a task may change within the project."""
     if role == "coder":
-        return (f"app/{module_id}/",)
+        return (f"app/{module_id}/", f"tests/{module_id}/")
     return ()
 
 

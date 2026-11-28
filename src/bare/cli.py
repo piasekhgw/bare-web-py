@@ -263,12 +263,20 @@ class CLI:
     def _status(self, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         project = find_project(self.cwd)
         path = status.event_path(project, args.change_id)
+        color = args.color == "always" or (
+            args.color == "auto"
+            and self.out.isatty()
+            and not os.environ.get("NO_COLOR")
+            and os.environ.get("TERM") != "dumb"
+        )
         if args.watch:
             if not self.json and not path.is_file():
                 self._puts(f"Waiting for {args.change_id}. Press Ctrl+C to stop watching.")
             try:
                 for event in status.follow(path):
-                    line = json.dumps(event, ensure_ascii=False) if self.json else status.render_event(event)
+                    line = (
+                        json.dumps(event, ensure_ascii=False) if self.json else status.render_event(event, color=color)
+                    )
                     if line is not None:
                         print(line, file=self.out, flush=True)
             except KeyboardInterrupt:
@@ -276,7 +284,7 @@ class CLI:
             return {}, errors.OK
         state = status.snapshot(path, args.change_id)
         if not self.json:
-            for line in status.render_snapshot(state):
+            for line in status.render_snapshot(state, color=color):
                 self._puts(line)
         return state, errors.OK
 
@@ -359,12 +367,13 @@ def _parser() -> argparse.ArgumentParser:
     implement = command("implement", "record developer approval, then implement or resume the change")
     implement.add_argument("change_id")
     implement.add_argument("--runner", choices=runner.PRESETS, help="use an agent enabled for this project")
-    _model_arguments(implement, runner.ROLES, "default model for tester, coder and auditor in this run")
+    _model_arguments(implement, runner.ROLES, "default model for coder and auditor in this run")
     implement.add_argument("--jobs", type=int, default=None, help="parallel module tasks (default: up to 4)")
     implement.add_argument("--max-attempts", type=int, default=3, help="coder attempts per module (default: 3)")
 
     status = command("status", "show implementation progress across coding agents")
     status.add_argument("change_id")
+    status.add_argument("--color", choices=("auto", "always", "never"), default="auto", help="terminal colors")
     status.add_argument(
         "--watch", action="store_true", help="follow live events until interrupted (--json emits JSONL)"
     )

@@ -13,7 +13,7 @@ Declare each direct dependency by capability name. A consumer may use any symbol
 
 Background jobs are implementation details owned by the module performing the operation, not entrypoints. Task queues defer execution; they do not connect features. Specify schedules, retries, idempotency and concurrency where relevant.
 
-`bare init` bootstraps the application. Features define their own entrypoints; `bare implement` registers them after module implementation. Bootstrap code contains no business logic and is outside the module dependency graph.
+`bare init` bootstraps the application. Features define their own entrypoints; `bare implement` registers them after module implementation. Bootstrap code contains no business logic and is outside the module dependency graph. Its HTTP error handler returns a generic 500 for unhandled database driver errors and logs the exception type without SQL, parameters or driver diagnostics. Code that catches database errors must also avoid logging sensitive values or the raw exception.
 
 ### Database
 
@@ -50,9 +50,9 @@ OpenSpec defines module responsibilities, each public export and entrypoint, obs
 
 ## Workflow
 
-**Agents MUST NOT invoke `bare implement` without an explicit request from the developer to start or resume the named change.** The developer may run the command in a terminal or explicitly invoke the `bare-implement` skill for that change. Finishing a design, discussing the command or finding an earlier approval does not authorize a run. Tester, coder and auditor tasks MUST NOT start another implementation run.
+**Agents MUST NOT invoke `bare implement` without an explicit request from the developer to start or resume the named change.** The developer may run the command in a terminal or explicitly invoke the `bare-implement` skill for that change. Finishing a design, discussing the command or finding an earlier approval does not authorize a run. Coder and auditor tasks MUST NOT start another implementation run.
 
-Use `bare-design` and `bare-implement`. In `design`, change specifications and graph, not application code or tests. In `implement`, follow the human-approved change; keep approved specs/contracts read-only. Missing or changed requirements/contracts require a return to `design` and renewed approval. Never bypass the scheduler or approval with generic OpenSpec apply. Respect assigned write scopes; do not edit another module or weaken tests to pass.
+Use `bare-design` and `bare-implement`. In `design`, change specifications and graph, not application code or tests. In `implement`, follow the human-approved change; keep approved specs/contracts read-only. Missing or changed requirements/contracts require a return to `design` and renewed approval. Never bypass the scheduler or approval with generic OpenSpec apply. The coder owns both code and tests for its assigned module and preserves assertions for unchanged behavior. The read-only auditor reviews the code and test diff against the approved scenarios and existing contracts affected by the change.
 
 ## Quality
 
@@ -76,38 +76,23 @@ Use directories rather than flat files:
 - `views/`: htpy views and components.
 - `dependencies/`: FastAPI dependencies.
 
-Create only directories that are needed.
-Additional descriptive directories are allowed.
+Create only directories that are needed. Additional descriptive directories are allowed.
 
-Every feature MUST define at least one entrypoint
-in `routes/` or `scheduled_jobs/`.
+Every feature MUST define at least one entrypoint in `routes/` or `scheduled_jobs/`.
 
-List each exported `APIRouter` in `routes/__init__.py`'s literal `__all__`.
-List jobs in `scheduled_jobs/__init__.py`'s literal `__all__`. Bare generates
-the feature registry, and the application loads the listed routers and jobs.
-Specify routes, protocols and job schedules in OpenSpec.
+List each exported `APIRouter` in `routes/__init__.py`'s literal `__all__`. List jobs in `scheduled_jobs/__init__.py`'s literal `__all__`. Bare generates the feature registry, and the application loads the listed routers and jobs. Specify routes, protocols and job schedules in OpenSpec.
 
 Background jobs are not entrypoints.
 
 ### Capabilities
 
-Internal file and directory structure is unrestricted.
-
-Every capability MUST explicitly expose its entire
-public API through its root `__init__.py` and `__all__`.
-
-Other modules may import only these exported symbols,
-directly from the capability package.
-
-The exported symbols MUST match the approved
-OpenSpec contract.
-
-Direct imports from another capability's internal
-files or subpackages are prohibited.
-
-No mandatory API, service or repository layer.
+- Internal file and directory structure is unrestricted.
+- Every capability MUST explicitly expose its entire public API through its root `__init__.py` and `__all__`.
+- Other modules may import only these exported symbols, directly from the capability package.
+- The exported symbols MUST match the approved OpenSpec contract.
+- Direct imports from another capability's internal files or subpackages are prohibited.
+- No mandatory API, service or repository layer.
 
 ### Enforcement
 
-`bare check` validates entrypoints, public exports,
-module dependencies and import boundaries.
+`bare check` validates entrypoints, public exports, module dependencies and import boundaries.

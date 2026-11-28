@@ -155,7 +155,7 @@ def test_init_records_model_defaults(tmp_path):
         "sonnet",
         "--designer-model",
         "opus",
-        "--tester-model",
+        "--auditor-model",
         "haiku",
         cwd=tmp_path,
     )
@@ -163,7 +163,7 @@ def test_init_records_model_defaults(tmp_path):
     root = tmp_path / "shop"
     assert status == errors.OK
     assert runner.designer_model(root) == "opus"
-    assert runner.configured(root).for_role("tester").command[:3] == ["claude", "--model", "haiku"]
+    assert runner.configured(root).for_role("auditor").command[:3] == ["claude", "--model", "haiku"]
     assert runner.configured(root).for_role("coder").command[:3] == ["claude", "--model", "sonnet"]
     status, out, _ = run_cli("design", "--json", cwd=root)
     assert status == errors.OK
@@ -267,7 +267,7 @@ def test_implement_approves_and_runs_without_terminal_input(about_project):
     assert result["archived"] is True
     assert result["modules"]["features/about"]["status"] == "done"
     assert "Approved add-about for snapshot" in err
-    assert err.index("Starting implementation.") < err.index("features/about / tester (attempt 1): running")
+    assert err.index("Starting implementation.") < err.index("features/about / coder (attempt 1): running")
     assert "features/about / auditor (attempt 1): accepted" in err
     assert "project / check: passed" in err
 

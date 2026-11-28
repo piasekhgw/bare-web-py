@@ -1,5 +1,9 @@
 import re
 
+from sqlalchemy import text
+
+from app.main import app
+
 
 async def test_pages_use_htmx_layout(client):
     response = await client.get("/")
@@ -48,3 +52,22 @@ async def test_unknown_path_returns_not_found_page(client):
 async def test_api_documentation_is_not_published(client):
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert (await client.get(path)).status_code == 404
+
+
+async def test_unhandled_database_failure_returns_a_generic_response(client, connection, monkeypatch, caplog):
+    await connection.execute(text("CREATE TEMP TABLE confidential (value text CHECK (length(value) < 2))"))
+    marker = "private-row-value"
+    monkeypatch.setattr(app.router, "routes", app.router.routes.copy())
+
+    @app.get("/test-database-failure")
+    async def fail():
+        await connection.execute(text("INSERT INTO confidential VALUES (:value)"), {"value": marker})
+
+    response = await client.get("/test-database-failure")
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert "Database request failed (IntegrityError)" in caplog.text
+    assert marker not in caplog.text
+    assert "INSERT INTO" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)

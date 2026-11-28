@@ -11,8 +11,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import DBAPIError
 from starlette.middleware.sessions import SessionMiddleware
 
 from app import entrypoints
@@ -56,6 +57,13 @@ app.add_middleware(
 app.add_middleware(SecurityHeadersMiddleware)
 if settings.app_env != "test":
     app.add_middleware(RequestLogMiddleware)
+
+
+@app.exception_handler(DBAPIError)
+async def database_error(_request: Request, exc: Exception) -> PlainTextResponse:
+    # PostgreSQL diagnostics can include row values even with hidden SQL parameters.
+    logging.getLogger(__name__).error("Database request failed (%s)", type(exc).__name__)
+    return PlainTextResponse("Internal Server Error", status_code=500)
 
 
 @app.exception_handler(404)

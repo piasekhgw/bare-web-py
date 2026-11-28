@@ -89,7 +89,6 @@ def test_model_override_for_builtin_runners(tmp_path, name):
 
     start, flags = (["codex", "exec"], PRESETS[name][2:]) if name == "codex" else ([name], PRESETS[name][1:])
     expected = [*start, "--model", "test-model", *flags]
-    assert runners.for_role("tester").command == expected
     assert runners.for_role("coder").command == expected
     assert runners.for_role("auditor").command == expected
     assert "--model" not in PRESETS[name]
@@ -142,14 +141,13 @@ def test_shared_model_applies_to_distinct_auditor_and_can_be_overridden(tmp_path
 
 def test_role_models_resolve_in_priority_order(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\nrunner = "claude"\nmodel = "sonnet"\ntester_model = "haiku"\n'
+        '[tool.bare]\nrunner = "claude"\nmodel = "sonnet"\ncoder_model = "haiku"\n'
     )
     defaults = configured(tmp_path)
-    assert defaults.for_role("tester").command[:3] == ["claude", "--model", "haiku"]
-    assert defaults.for_role("coder").command[:3] == ["claude", "--model", "sonnet"]
+    assert defaults.for_role("coder").command[:3] == ["claude", "--model", "haiku"]
+    assert defaults.for_role("auditor").command[:3] == ["claude", "--model", "sonnet"]
 
     run = configured(tmp_path, "opus", role_models={"coder": "coding"})
-    assert run.for_role("tester").command[:3] == ["claude", "--model", "opus"]
     assert run.for_role("coder").command[:3] == ["claude", "--model", "coding"]
     assert run.for_role("auditor").command[:3] == ["claude", "--model", "opus"]
 
@@ -228,9 +226,8 @@ def test_graph_generation_reports_an_unsupported_designer(tmp_path):
 
 
 def test_write_scopes():
-    assert outside_scope(["tests/features/a/test_a.py"], write_scope("tester", "features/a")) == []
-    assert outside_scope(["app/features/a/x.py", "tests/features/ab/t.py"], write_scope("tester", "features/a")) == [
-        "app/features/a/x.py",
+    assert outside_scope(["tests/features/a/test_a.py"], write_scope("coder", "features/a")) == []
+    assert outside_scope(["app/features/a/x.py", "tests/features/ab/t.py"], write_scope("coder", "features/a")) == [
         "tests/features/ab/t.py",
     ]
     assert outside_scope(["app/features/a/../b/x.py"], write_scope("coder", "features/a")) == [
@@ -246,3 +243,64 @@ def test_task_database_url():
     )
     long = task_database_url("postgresql+psycopg://localhost/app_test", "capabilities-" + "x" * 80)
     assert len(long.rpartition("/")[2]) == 57
+
+
+@pytest.mark.parametrize(
+    ("agent", "stdout", "stderr", "model", "usage"),
+    [
+        (
+            "codex",
+            '{"type":"thread.started","thread_id":"abc"}\n'
+            '{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":90,'
+            '"cache_write_input_tokens":0,"output_tokens":34,"reasoning_output_tokens":21}}\n',
+            "model: gpt-codex\ntokens used\n64\n",
+            "gpt-codex",
+            {
+                "input_tokens": 120,
+                "cache_read_tokens": 90,
+                "cache_write_tokens": 0,
+                "output_tokens": 34,
+                "reasoning_tokens": 21,
+            },
+        ),
+        (
+            "codex",
+            "agent response",
+            "model: gpt-codex\ntokens used\n12,345\n",
+            "gpt-codex",
+            {"reported_total_tokens": 12345},
+        ),
+        ("codex", '{"type":"turn.failed","error":{"message":"interrupted"}}\n', "", None, None),
+        (
+            "claude",
+            '{"type":"result","modelUsage":{"claude-sonnet":{"inputTokens":120,"outputTokens":34,'
+            '"cacheReadInputTokens":9,"thinkingTokens":4}}}',
+            "",
+            "claude-sonnet",
+            {"input_tokens": 120, "output_tokens": 34, "cache_read_tokens": 9, "reasoning_tokens": 4},
+        ),
+        (
+            "copilot",
+            '{"type":"session.start"}\n{"type":"session.shutdown","data":{"modelMetrics":'
+            '{"gpt-copilot":{"usage":{"inputTokens":11,"outputTokens":2,"cacheReadTokens":3}},'
+            '"claude-sonnet":{"usage":{"inputTokens":19,"outputTokens":4,"cacheReadTokens":7}}}}}\n',
+            "",
+            "gpt-copilot, claude-sonnet",
+            {"input_tokens": 30, "output_tokens": 6, "cache_read_tokens": 10},
+        ),
+    ],
+)
+def test_builtin_runner_reads_usage_from_native_output(tmp_path, agent, stdout, stderr, model, usage):
+    def execute(command, _input, _timeout):
+        assert ("--output-format" in command) == (agent != "codex")
+        assert ("--json" in command) == (agent == "codex")
+        (tmp_path / ".bare/result.json").write_text('{"status": "done"}')
+        return subprocess.CompletedProcess(command, 0, stdout + ("x" * 4500 if agent == "codex" else ""), stderr)
+
+    runner = CommandRunner(PRESETS[agent], sandboxed=True)
+    result = runner.run(Task(role="coder", module="features/a", prompt="do it", workdir=tmp_path, execute=execute))
+    assert result.ok
+    assert result.metrics.get("model") == model
+    assert result.metrics.get("usage") == usage
+    if agent == "copilot":
+        assert result.metrics["model_usage"]["gpt-copilot"]["input_tokens"] == 11

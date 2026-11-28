@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.capabilities.database.config import get_settings
 
-engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+engine = create_async_engine(get_settings().database_url, pool_pre_ping=True, hide_parameters=True)
 
 # expire_on_commit=False: records stay readable after commit (no lazy reloads,
 # which async sessions cannot do implicitly). Tests rebind it to a connection

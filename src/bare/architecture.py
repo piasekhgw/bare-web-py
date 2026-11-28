@@ -418,6 +418,23 @@ def _spec_marker(node: ast.expr) -> tuple[str, str] | None | Literal[False]:
     return None
 
 
+def spec_test_index(root: Path, module: Module) -> dict[tuple[str, str], list[str]]:
+    """Index the source locations of spec markers using the traceability check's parser."""
+    directory = root / module.tests_dir
+    found: dict[tuple[str, str], list[str]] = {}
+    for path in _python_files(directory) if directory.is_dir() else []:
+        try:
+            markers = spec_markers(path)
+        except SyntaxError:
+            # The mandatory architecture check reports the syntax error.
+            continue
+        relative = path.relative_to(root).as_posix()
+        for line, test, marker in markers:
+            if marker is not None:
+                found.setdefault(marker, []).append(f"{relative}:{line} ({test})")
+    return found
+
+
 def _check_traceability(root: Path, module: Module, spec: Spec | None, report: Report) -> None:
     if spec is None:
         report.add(f"openspec/specs/{module.id}/spec.md", None, "module has no spec")

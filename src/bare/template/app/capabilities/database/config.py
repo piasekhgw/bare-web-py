@@ -7,7 +7,7 @@ from functools import cache
 from typing import Literal, Self
 
 from pydantic import model_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 NAME = "my_app"
 
@@ -19,6 +19,7 @@ def default_database_url(app_env: str) -> str:
 
 
 class DatabaseSettings(BaseSettings):
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
     app_env: Literal["development", "test", "production"] = "development"
     # Defaults to default_database_url(app_env); always uses the psycopg 3
     # driver, which SQLAlchemy uses both async (the app) and sync (Alembic).
@@ -27,10 +28,10 @@ class DatabaseSettings(BaseSettings):
     @model_validator(mode="after")
     def _normalize_database_url(self) -> Self:
         url = self.database_url or default_database_url(self.app_env)
-        for scheme in ("postgres://", "postgresql://"):
-            if url.startswith(scheme):
-                url = "postgresql+psycopg://" + url.removeprefix(scheme)
-        self.database_url = url
+        scheme, separator, connection = url.partition("://")
+        if not separator or scheme.partition("+")[0] not in {"postgres", "postgresql"}:
+            raise ValueError("DATABASE_URL must be a PostgreSQL URL")
+        self.database_url = f"postgresql+psycopg://{connection}"
         return self
 
 

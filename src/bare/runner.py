@@ -1,5 +1,5 @@
 """The interchangeable agent runner of `bare implement`: one fresh-context task
-(tester, coder or auditor of one module) per call, in its own workspace.
+(coder or auditor of one module) per call, in its own workspace.
 
 An agent reports by writing JSON to .bare/result.json in its workspace.
 CommandRunner runs a coding-agent CLI (presets for Claude Code, Codex and
@@ -12,15 +12,16 @@ import os
 import subprocess
 import tomllib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
 from bare.errors import ToolError, UsageError
 from bare.prompts import RESULT_FILE
+from bare.telemetry import agent_metrics
 
-ROLES = ("tester", "coder", "auditor")
+ROLES = ("coder", "auditor")
 MODEL_ROLES = ("designer", *ROLES)
 DEFAULT_TIMEOUT = 3600
 STRUCTURED_DESIGNERS = ("codex", "claude")
@@ -30,7 +31,7 @@ PRESETS: dict[str, list[str]] = {
         *["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits"],
         *["--allowedTools", "Read,Edit,Write,Glob,Grep,Bash(uv run:*),Bash(git diff:*),Bash(git status:*)"],
     ],
-    "codex": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"],
+    "codex": ["codex", "exec", "--json", "--sandbox", "workspace-write", "{prompt}"],
     "copilot": [
         *["copilot", "-p", "{prompt}", "--allow-tool", "write"],
         *["--allow-tool", "shell(uv run)", "--allow-tool", "shell(git diff)", "--allow-tool", "shell(git status)"],
@@ -57,6 +58,7 @@ class TaskResult:
     ok: bool
     data: dict[str, Any]
     output: str = ""
+    metrics: dict[str, Any] = field(default_factory=dict[str, Any])
 
     @property
     def status(self) -> str:
@@ -69,7 +71,7 @@ class AgentRunner(Protocol):
 
 def read_result(task: Task, output: str = "") -> TaskResult:
     try:
-        if task.result_path.is_symlink() or not task.result_path.is_file():
+        if task.result_path.parent.is_symlink() or task.result_path.is_symlink() or not task.result_path.is_file():
             raise ValueError("task result must be a regular file")
         data = json.loads(task.result_path.read_text())
     except (OSError, ValueError) as error:
@@ -92,11 +94,22 @@ def _prepare(task: Task) -> None:
 class CommandRunner:
     command: list[str]
     timeout: int = DEFAULT_TIMEOUT
+    sandboxed: bool = False
+
+    def task_metadata(self) -> dict[str, str]:
+        if not self.sandboxed:
+            return {}
+        metadata = {"runner": self.command[0]}
+        if "--model" in self.command:
+            metadata["requested_model"] = self.command[self.command.index("--model") + 1]
+        return metadata
 
     def run(self, task: Task) -> TaskResult:
         _prepare(task)
         uses_argument = any("{prompt}" in part for part in self.command)
         command = [part.replace("{prompt}", task.prompt) for part in self.command]
+        if self.sandboxed and command[0] in {"claude", "copilot"}:
+            command.extend(["--output-format", "json"])
         try:
             if task.execute is not None:
                 completed = task.execute(command, None if uses_argument else task.prompt, self.timeout)
@@ -116,12 +129,16 @@ class CommandRunner:
             return TaskResult(ok=False, data={"status": "failed", "reason": f"{command[0]}: command not found"})
         except subprocess.TimeoutExpired:
             return TaskResult(ok=False, data={"status": "failed", "reason": f"timed out after {self.timeout}s"})
+        metrics = agent_metrics(command[0], completed.stdout, completed.stderr) if self.sandboxed else {}
         output = (completed.stdout + completed.stderr)[-4000:]
         if completed.returncode != 0:
             return TaskResult(
-                ok=False, data={"status": "failed", "reason": f"exit code {completed.returncode}"}, output=output
+                ok=False,
+                data={"status": "failed", "reason": f"exit code {completed.returncode}"},
+                output=output,
+                metrics=metrics,
             )
-        return read_result(task, output)
+        return replace(read_result(task, output), metrics=metrics)
 
 
 @dataclass
@@ -141,17 +158,14 @@ class FakeRunner:
 
 @dataclass(frozen=True)
 class Runners:
-    """The runner of the tester and coder tasks and the (preferably different) runner of the audit."""
+    """The runners for implementation and independent audit."""
 
     implementer: AgentRunner
     auditor: AgentRunner
-    tester: AgentRunner | None = None
 
     def for_role(self, role: str) -> AgentRunner:
         if role == "auditor":
             return self.auditor
-        if role == "tester" and self.tester is not None:
-            return self.tester
         return self.implementer
 
 
@@ -171,7 +185,6 @@ def configured(
     overrides = role_models or {}
     return Runners(
         implementer=_runner(config, name, _model_for(config, "coder", overrides.get("coder"), model)),
-        tester=_runner(config, name, _model_for(config, "tester", overrides.get("tester"), model)),
         auditor=_runner(config, auditor, _model_for(config, "auditor", overrides.get("auditor"), model)),
     )
 
@@ -352,7 +365,11 @@ def _runner(config: dict[str, Any], name: Any, model: str | None) -> CommandRunn
             raise UsageError(f"--model is unavailable for custom runner {name!r}; set its model in its command")
         flags_start = 2 if name == "codex" else 1
         command = [*command[:flags_start], *_model_args(model), *command[flags_start:]]
-    return CommandRunner(command=list(command), timeout=_timeout(config))  # pyright: ignore[reportUnknownArgumentType]
+    return CommandRunner(
+        command=list(command),  # pyright: ignore[reportUnknownArgumentType]
+        timeout=_timeout(config),
+        sandboxed="command" not in custom,
+    )
 
 
 def _model_args(model: str | None) -> list[str]:

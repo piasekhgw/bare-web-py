@@ -42,7 +42,7 @@ package = false
 entrypoint = "app.main:app"
 
 [tool.bare]
-# The coding agents `bare implement` runs: tester and coder tasks use `runner`,
+# The coding agents `bare implement` runs: coder tasks use `runner`,
 # the independent audit uses `auditor` (preferably another model). Presets:
 # "claude", "codex", "copilot"; or a name defined under [tool.bare.runners.<name>]
 # with `command = ["my-agent", "--prompt", "{prompt}"]`. `timeout` (seconds, default

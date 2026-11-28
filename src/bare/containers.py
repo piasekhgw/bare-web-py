@@ -266,14 +266,17 @@ class Docker:
         self.package_mount = copied, location.as_posix()
 
     def _sync(self) -> None:
-        # uv can refresh uv.lock during bootstrap. Its working copy is disposable.
+        # The approved lockfile determines the check environment.
         bootstrap = self.state / "bootstrap"
         bootstrap.mkdir(exist_ok=True)
         for name in ("pyproject.toml", ".python-version", "uv.lock"):
             source = self.project / name
+            destination = bootstrap / name
             if source.is_file():
-                copy2(source, bootstrap / name)
-        for command in (["uv", "python", "install", "3.13"], ["uv", "sync", "--no-editable"]):
+                copy2(source, destination)
+            else:
+                destination.unlink(missing_ok=True)
+        for command in (["uv", "python", "install", "3.13"], ["uv", "sync", "--locked", "--no-editable"]):
             result = self.run(command, bootstrap, {}, sync=True)
             if result.returncode:
                 raise ToolError(f"{' '.join(command)} failed in the Docker worker", details=[self._diagnostics(result)])

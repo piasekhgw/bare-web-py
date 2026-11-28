@@ -1,176 +1,312 @@
-"""Prompts of the fresh-context tester, coder and auditor tasks of `bare implement`.
+"""Prompts of the fresh-context coder and auditor tasks of `bare implement`.
 
 Every agent writes its result as JSON to .bare/result.json in its workspace;
 bare validates the workspace diff against the task's write scope itself, so
 the prompts state the rules but are not the security boundary.
 """
 
+from __future__ import annotations
+
+import ast
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
 
 from bare.graph import Capability, Module
-from bare.specs import Spec
+from bare.specs import Delta
 
 RESULT_FILE = ".bare/result.json"
+AUDIT_DIFF = ".bare-audit.diff"
 
-COMMON = """\
-You work on module `{module}` ({type}) of change `{change}` in an isolated workspace of a bare-py
-application. Read AGENTS.md (the architecture, contract and quality rules) first. You have fresh context:
-use only what this task gives you and what is in the workspace.
-
-Module node (app/dependencies.draft.json):
-{node}
-
-Effective approved spec of {module} (main spec with the change's delta specs applied):
-{spec}
-
-Effective approved OpenSpec of each direct dependency, including its public contracts:
-Import only public symbols from these capabilities as listed in their package __all__.
-{dependencies}
-
-Approved specs, the graph, design.md and the code of other modules are READ-ONLY. Never run
-`openspec apply`, `openspec archive` or `bare implement`.
+PROJECT_RULES = """\
+Follow AGENTS.md. Use the supplied requirement deltas and findings as the contract for this task.
+Do not read other spec files. Report needs_design if a material decision is missing. Approved inputs are read-only.
+Never run `openspec apply`, `openspec archive` or `bare implement`.
+Use `uv run` with the project's `pyproject.toml` and `uv.lock`.
+Write the task result to `.bare/result.json`.
 """
 
-TESTER = """\
-ROLE: tester. You may write only tests/{module}/**.
-
-1. Write the spec tests of {module} in tests/{module}/: every scenario of the effective spec needs at least
-   one test marked `@pytest.mark.spec("<Requirement>", "<Scenario>")` with the exact names, and every marker
-   must name a scenario of the spec. Shared fixtures are in tests/conftest.py.
-2. Derive the tests from the spec and the dependency contracts, not from existing code. Cover edge cases,
-   failures, invariants, authorization/ownership, CSRF and rate limits where the spec defines them; give each
-   scenario several cases (parametrize) so that code written for a single example fails.
-3. Write contract tests for the public API and entrypoints specified for {module}. Use the approved
-   specifications of the direct dependencies to test interactions through their public APIs.
-{existing}4. The spec tests must reach 100% branch coverage of app/{module}/ once the code is correct.
-5. Check the tests are valid (`uv run ruff check tests/{module}`) and run them
-   (`uv run pytest tests/{module} -q`): where the code does not exist yet, they should fail.
-{feedback}
-Finally write {result} as JSON:
-{{"status": "done", "summary": "<what the tests cover>", "tests": ["tests/...::test_name", ...]}}
+CODER_PROFILE = """\
+ROLE: coder.
+Use literal `@pytest.mark.spec("<Requirement>", "<Scenario>")` markers from the approved spec.
+Shared fixtures live in `tests/conftest.py`. Import only public exports of declared direct capability
+dependencies. Preserve the assertions for unchanged behavior.
 """
 
-EXISTING_TESTS = """\
-   The module has tests already: update the tests of changed scenarios, add the new ones and remove the
-   tests of scenarios that no longer exist; leave the others as they are.
+AUDITOR_PROFILE = """\
+ROLE: independent auditor.
+Your only writable file is `.bare/result.json`. Use the scheduler's checks as evidence for the rules
+they establish. Do not rerun `bare check` or the full module test suite. Run targeted checks when
+needed to evaluate behavior or reproduce a finding.
+"""
+
+MODULE_HEADER = """\
+You work on module `{module}` of change `{change}` in an isolated workspace.
+"""
+
+CODER_RETRY = """\
+Write scope: app/{module}/** and tests/{module}/**.
+Address the reported failures on the current candidate. Run focused checks for your changes.
+For every finding of kind regression, add a distinct spec test and return its exact pytest node ID
+(including any parameter suffix). The scheduler runs those tests on the rejected code, then checks
+the new candidate. For a test_defect, correct the test's assertions. Preserve unaffected tests.
+The scheduler runs the full check suite before audit.{database}
+
+Write {result} as JSON:
+{{"status": "done" | "needs_design", "summary": "<what changed>",
+ "regressions": {{"<finding ID>": "<pytest node ID>"}}, "reason": "<for needs_design>"}}
+"""
+
+DATABASE_TESTS = """\
+   Keep existing generic database tests. The scheduler applies the approved schema and upgrades it to
+   the candidate on PostgreSQL. Add tests for application-specific data preservation, schema constraints
+   and migration outcomes described in the spec.
 """
 
 CODER = """\
-ROLE: coder. You may write only app/{module}/**. The tests in tests/{module}/ are READ-ONLY for you.
+Write scope: app/{module}/** and tests/{module}/**.
 
-1. Implement {module} so that it meets its effective spec and the module node: {contract}.
-2. Import other modules only as their declared public exports (`from app.<id> import <export>` or
-   `from app.capabilities import <name>`), only declared public symbols, never bootstrap code
-   (app.main, app.config, ...).{database}
-3. Follow the module structure of AGENTS.md: {structure}
-4. Loop on `uv run bare check {module} --change {change}` until it passes (architecture and traceability,
-   ruff, pyright strict, the spec tests with 100% branch coverage, all module tests, vulture, Bandit, Semgrep).
-5. Never weaken, skip or edit the tests. If a test contradicts the spec, report status "test_defect" with
-   the test and the reason. If the spec or a contract is infeasible, incomplete or must change, report
-   status "needs_design" with the reason: contracts change only in design with a new approval.
-{feedback}
+1. Add or update spec tests for changed scenarios, public contracts, edge cases and failures. Keep
+   unchanged tests and ensure every supplied scenario has a test. Where practicable, demonstrate that
+   new tests fail for the expected reason before implementing the change.
+2. Implement the supplied change: {contract}. {structure}{database}
+3. Run focused tests and checks. The scheduler runs the full check suite, including traceability and
+   100% branch coverage of the module by spec tests, before the audit.
+4. If the spec or a contract is infeasible, incomplete or must change, report "needs_design" with the reason.
 Finally write {result} as JSON:
-{{"status": "done" | "test_defect" | "needs_design", "summary": "<what you did>",
- "reason": "<for test_defect or needs_design>"}}
+{{"status": "done" | "needs_design", "summary": "<what you did>", "reason": "<for needs_design>"}}
 """
 
 DATABASE_RULES = """
    You own the whole schema: models in app/capabilities/database/, exported from its __init__.py, and one
    hand-written migration per change in app/capabilities/database/migrations/versions/ named
-   <UTC YYYYMMDDHHMMSS>_<snake_case>.py (`uv run alembic revision -m <snake_case>`); never edit applied
-   revisions. Test upgrades from an empty database (fixture `empty_database`) and data preservation."""
+   <UTC YYYYMMDDHHMMSS>_<snake_case>.py (`uv run alembic revision -m <snake_case>`); preserve approved
+   revisions. Reuse the existing tests for installation on an empty database and verify any
+   application-specific data preservation tests. The scheduler checks the upgrade from the approved schema.
+   If overlength writes must fail, include an overlength value whose excess characters are spaces.
+   PostgreSQL can truncate those characters in varchar(n). Use text with a length CHECK when the
+   contract requires rejection. For timestamps that must remain unchanged on update, test an
+   explicit write to the protected field through PostgreSQL."""
 
 AUDITOR = """\
-ROLE: independent auditor. You are READ-ONLY: do not change any file except {result}.
+The scheduler ran these checks on this candidate:
+{checks}
 
-1. Run `uv run bare check {module} --change {change}` and `uv run pytest tests/{module} -q`; include their results.
-2. For every requirement and scenario of the effective spec, report met, not_met or no_evidence with
-   file:line references to the code and the test that prove it.
-3. Report observable behavior the spec does not describe and that checks cannot catch: unspecified routes
-   or branches, data reachable across owners, state changes without CSRF or access checks, secrets in logs,
-   mail or session, network calls, imports beyond the declared contracts, ORM models outside
-   capabilities/database, background jobs registered as entrypoints, architecture or security violations.
-4. Compare all public exports and registered entrypoints with the approved OpenSpec contract. Report
-   missing or extra public API and entrypoints, and any use of a dependency that violates its contract.
-5. Verdict: "rejected" if anything is not_met, has no_evidence or is an unresolved finding; else "accepted".
-
+1. Review the code and test diff in `{diff}` against the supplied deltas. On retries the diff starts
+   at the previous audited candidate. Report met, not_met or
+   no_evidence for every listed scenario, even when rejecting. Review all supplied delta operations.
+   Verify test assertions and use passed checks when they establish the behavior.
+2. Report any observable behavior introduced by the diff outside the approved change. Private
+   implementation choices are allowed where they preserve approved behavior.
+3. If the diff could affect a previously accepted requirement listed by name, request its recheck
+   with the requirement name, location and possible impact. Use only the names in the supplied
+   recheck list, each at most once. If the list is empty, return "recheck": [].
+   Report concrete problems outside the approved change as findings using the kinds below.
+4. Reject for unresolved findings; accept when the affected behavior is supported by the evidence.
+   Every blocker must have a unique ID and one kind:
+   - "regression": an in-scope violation with an exact approved requirement and scenario, reproduction steps,
+     expected and observed behavior. Give the coder enough evidence to reproduce it.
+   - "test_defect": inadequate or incorrect test for an exact approved scenario. Identify the assertion
+     or missing case and describe the expected behavior and the evidence currently provided in expected
+     and observed.
+   - "out_of_spec": observable behavior added outside the approved contract. Include reproduction,
+     expected and observed behavior; omit requirement and scenario if there is no approved pair.
+   - "needs_design": the approved contract leaves the expected behavior undecided. Ask the precise question.
+   - "out_of_scope": the fix belongs in shared infrastructure or another module. Name the path and owner.
+   Record the latter two kinds with the ID, kind, location and message fields.
 Write {result} as JSON:
 {{"verdict": "accepted" | "rejected",
   "requirements": [{{"requirement": "...", "scenario": "...", "status": "met" | "not_met" | "no_evidence",
                     "evidence": ["app/...py:12", "tests/...py:30"]}}],
-  "findings": [{{"severity": "high" | "medium" | "low", "location": "file:line", "message": "..."}}],
+  "findings": [{{"id": "F1", "kind": "regression", "severity": "high", "location": "file:line",
+                "message": "...", "requirement": "...", "scenario": "...", "reproduction": "...",
+                "expected": "...", "observed": "..."}}],
+  "recheck": [],
   "summary": "..."}}
 """
 
 
-def render_spec(spec: Spec | None) -> str:
-    if spec is None:
-        return "(no specification)"
-    parts = [f"## Purpose\n{spec.purpose}\n"] if spec.purpose else []
-    for requirement in spec.requirements:
-        parts.append(f"### Requirement: {requirement.name}\n{requirement.text}\n")
-        for scenario in requirement.scenarios:
-            parts.append(f"#### Scenario: {scenario.name}\n{scenario.text}\n")
-    return "\n".join(parts)
+def requirement_deltas(deltas: Sequence[Delta], module: str) -> dict[str, str]:
+    by_name: dict[str, str] = {}
+    for delta in deltas:
+        if delta.spec != module:
+            continue
+        if delta.rename:
+            old, name = delta.rename
+            body = f"- FROM: ### Requirement: {old}\n- TO: ### Requirement: {name}"
+        elif requirement := delta.requirement:
+            name = requirement.name
+            lines = [f"### Requirement: {name}\n{requirement.text}"]
+            lines.extend(f"#### Scenario: {item.name}\n{item.text}" for item in requirement.scenarios)
+            body = "\n\n".join(lines)
+        else:
+            continue
+        text = f"## {delta.operation} Requirements\n{body}"
+        by_name[name] = f"{by_name[name]}\n\n{text}" if name in by_name else text
+    return by_name
 
 
-def _common(change: str, module: Module, specs: Mapping[str, Spec]) -> str:
-    dependencies = [f"--- {id} ---\n{render_spec(specs[id])}" for id in module.dependency_ids]
-    return COMMON.format(
-        module=module.id,
-        type=module.type,
-        change=change,
-        node=json.dumps(module.to_json(), indent=2),
-        spec=render_spec(specs.get(module.id)),
-        dependencies="\n".join(dependencies) or "(none)",
-    )
+def _shared_fixtures(path: Path) -> list[str]:
+    try:
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+    except (FileNotFoundError, SyntaxError):
+        return []
+
+    names: set[str] = set()
+    for statement in tree.body:
+        if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for decorator in statement.decorator_list:
+            target = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if ast.unparse(target) not in {"pytest.fixture", "pytest_asyncio.fixture", "fixture"}:
+                continue
+            name = statement.name
+            if isinstance(decorator, ast.Call):
+                for keyword in decorator.keywords:
+                    value = keyword.value
+                    if keyword.arg == "name" and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        name = value.value
+                        break
+            names.add(name)
+    return sorted(names)
+
+
+@dataclass(frozen=True)
+class ProjectProfiles:
+    coder: str
+    auditor: str
+
+    @classmethod
+    def from_baseline(cls, root: Path) -> ProjectProfiles:
+        fixtures = _shared_fixtures(root / "tests" / "conftest.py")
+        fixture_index = f"Shared fixture names: {', '.join(fixtures)}.\n" if fixtures else ""
+        return cls(
+            coder=CODER_PROFILE + fixture_index + PROJECT_RULES + "\n",
+            auditor=AUDITOR_PROFILE + PROJECT_RULES + "\n",
+        )
+
+
+@dataclass(frozen=True)
+class ModuleContext:
+    change: str
+    module: Module
+    deltas: Mapping[str, str]
+    profiles: ProjectProfiles
+
+    @cached_property
+    def header(self) -> str:
+        return MODULE_HEADER.format(change=self.change, module=self.module.id)
+
+    def requirements(self, names: set[str]) -> str:
+        text = "\n\n".join(delta for name, delta in self.deltas.items() if name in names)
+        return f"\nApproved requirement delta:\n{text or '(none for this task)'}\n"
 
 
 def _feedback(feedback: str | None) -> str:
-    return f"\nFEEDBACK FROM THE PREVIOUS ATTEMPT (fix this):\n{feedback}\n" if feedback else ""
+    return f"\nFeedback from the previous attempt:\n{feedback}\n" if feedback else ""
 
 
-def tester(
-    change: str, module: Module, specs: Mapping[str, Spec], *, has_tests: bool, feedback: str | None = None
+def _test_index(tests: Mapping[tuple[str, str], Sequence[str]], scenarios: set[tuple[str, str]]) -> str:
+    lines = [
+        f"- {requirement} / {scenario}: {', '.join(tests[requirement, scenario])}"
+        for requirement, scenario in sorted(scenarios & tests.keys())
+    ]
+    return "\nTest marker index (verify assertions in the cited tests):\n" + ("\n".join(lines) or "(none)") + "\n"
+
+
+def coder(
+    context: ModuleContext,
+    *,
+    feedback: str | None = None,
+    findings: Mapping[str, Mapping[str, str]],
+    names: set[str],
+    previous_failure: str | None = None,
 ) -> str:
-    return (
-        _common(change, module, specs)
-        + "\n"
-        + TESTER.format(
-            module=module.id,
-            existing=EXISTING_TESTS if has_tests else "",
-            feedback=_feedback(feedback),
-            result=RESULT_FILE,
+    module = context.module
+    database = DATABASE_RULES + "\n" + DATABASE_TESTS if module.id == "capabilities/database" else ""
+    if feedback or findings:
+        return (
+            context.profiles.coder
+            + context.header
+            + "\n"
+            + CODER_RETRY.format(module=module.id, result=RESULT_FILE, database=database)
+            + context.requirements(names)
+            + ("\nAudit findings:\n" + json.dumps(findings, indent=2) + "\n" if findings else "")
+            + _feedback(feedback)
         )
-    )
-
-
-def coder(change: str, module: Module, specs: Mapping[str, Spec], *, feedback: str | None = None) -> str:
     if isinstance(module, Capability):
-        contract = "implement the public API specified in its effective OpenSpec"
+        contract = "implement the public API affected by the approved delta"
         structure = f"expose that API in {module.code_dir}/__init__.py and list it in a literal __all__."
     else:
-        contract = "implement the entrypoints specified in its effective OpenSpec"
+        contract = "implement the entrypoints affected by the approved delta"
         structure = (
             "use directories, with no flat files next to the feature's __init__.py. "
             "Expose the FastAPI routers and scheduled jobs through literal __all__ lists in "
             "routes/__init__.py and scheduled_jobs/__init__.py as applicable. Bare registers those exports."
         )
     return (
-        _common(change, module, specs)
+        context.profiles.coder
+        + context.header
+        + f"\nTarget module node:\n{json.dumps(module.to_json(), indent=2)}\n"
+        + context.requirements(names)
         + "\n"
         + CODER.format(
             module=module.id,
-            change=change,
             contract=contract,
             structure=structure,
-            database=DATABASE_RULES if module.id == "capabilities/database" else "",
-            feedback=_feedback(feedback),
+            database=database,
             result=RESULT_FILE,
         )
+        + _feedback(previous_failure)
     )
 
 
-def auditor(change: str, module: Module, specs: Mapping[str, Spec]) -> str:
-    return _common(change, module, specs) + "\n" + AUDITOR.format(module=module.id, change=change, result=RESULT_FILE)
+def auditor(
+    context: ModuleContext,
+    *,
+    passed_checks: Sequence[str],
+    tests: Mapping[tuple[str, str], Sequence[str]],
+    changed_files: Sequence[str],
+    required_scenarios: set[tuple[str, str]],
+    names: set[str],
+    accepted: set[str],
+    feedback: str | None = None,
+    prior_findings: Mapping[str, Mapping[str, str]],
+    impact: Sequence[Mapping[str, str]],
+) -> str:
+    return (
+        context.profiles.auditor
+        + context.header
+        + context.requirements(names)
+        + "\n"
+        + AUDITOR.format(
+            checks="\n".join(f"- {check}: passed" for check in passed_checks),
+            diff=AUDIT_DIFF,
+            result=RESULT_FILE,
+        )
+        + "\nFiles changed in this candidate (code and tests):\n"
+        + ("\n".join(f"- {path}" for path in changed_files) or "(none)")
+        + "\n"
+        + (
+            "\nScenarios updated by the approved spec delta. An acceptance must provide evidence for each:\n"
+            + "\n".join(f"- {requirement} / {scenario}" for requirement, scenario in sorted(required_scenarios))
+            + "\n"
+            if required_scenarios
+            else ""
+        )
+        + _test_index(tests, required_scenarios)
+        + "\nPreviously accepted requirement names: "
+        + (", ".join(sorted(accepted)) or "(none)")
+        + "\n"
+        + ("\nReasons to recheck selected requirements:\n" + json.dumps(impact, indent=2) + "\n" if impact else "")
+        + (
+            "\nPreviously reported findings. Verify their resolution and behavior affected by the repair:\n"
+            + json.dumps(prior_findings, indent=2)
+            + "\n"
+            if prior_findings
+            else ""
+        )
+        + _feedback(feedback)
+    )

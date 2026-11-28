@@ -1,6 +1,5 @@
 """Deterministic scheduling over an approved file snapshot and isolated module workers."""
 
-import ast
 import io
 import json
 import os
@@ -10,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from difflib import unified_diff
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -24,12 +24,28 @@ from bare.errors import ApprovalError, ImplementationError, ToolError
 from bare.graph import Module
 from bare.openspec import OpenSpec
 from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project, validate_change_id
-from bare.runner import Runners, Task, TaskResult
+from bare.runner import CommandRunner, Runners, Task, TaskResult
+from bare.sandbox import Sandbox
 from bare.status import Event, Journal, detail, event_path, render_event
 from bare.workspace import outside_scope, slug, task_database_url, write_scope
 
 DONE = "done"
 MAX_FEEDBACK = 6000
+DATABASE_MODULE = "capabilities/database"
+MIGRATION_VERSIONS = Path("app") / DATABASE_MODULE / "migrations" / "versions"
+MIGRATION_CHECK = "PostgreSQL upgrade from approved baseline"
+
+# Run with the application's locked dependencies inside the check worker.
+CREATE_TEST_DATABASE = """\
+from os import environ
+
+from psycopg import connect, sql
+from sqlalchemy.engine import make_url
+
+url = make_url(environ["TEST_DATABASE_URL"]).set(drivername="postgresql")
+with connect(url.set(database="postgres").render_as_string(hide_password=False), autocommit=True) as db:
+    db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(url.database)))
+"""
 
 
 @dataclass
@@ -47,6 +63,7 @@ class CheckOutput:
     passed: bool
     failed: list[str]
     output: str
+    performed: list[str]
 
 
 @dataclass(frozen=True)
@@ -54,6 +71,36 @@ class Outcome:
     module: str
     status: str  # done | failed | needs_design | blocked
     detail: str = ""
+
+
+def _module_files(root: Path, module: Module) -> dict[str, str]:
+    return {
+        f"{directory}/{path}": digest
+        for directory in (module.code_dir, module.tests_dir)
+        for path, digest in snapshot.manifest(root / directory).items()
+    }
+
+
+def _audit_diff(base: Path, candidate: Path, changed: list[str]) -> str:
+    sections = []
+    for name in changed:
+        before, after = base / name, candidate / name
+        old = before.read_bytes() if before.is_file() else b""
+        new = after.read_bytes() if after.is_file() else b""
+        old_name = f"a/{name}" if before.is_file() else "/dev/null"
+        new_name = f"b/{name}" if after.is_file() else "/dev/null"
+        if b"\0" not in old + new:
+            try:
+                lines = list(
+                    unified_diff(old.decode().splitlines(), new.decode().splitlines(), old_name, new_name, lineterm="")
+                )
+                if lines:
+                    sections.append("\n".join(lines))
+                    continue
+            except UnicodeDecodeError:
+                pass
+        sections.append(f"Changed: {name} (inspect file or metadata)")
+    return "\n".join(sections) + "\n"
 
 
 class Implementation:
@@ -124,7 +171,9 @@ class Implementation:
         state = self._authorized_state(design)
         baseline = Project(run_dir / "baseline")
         design = validate_design(baseline, self.openspec.at(baseline.root), change_id)
-        modules = [id for level in design.plan.levels for id in level] + design.plan.features + design.plan.recheck
+        profiles = prompts.ProjectProfiles.from_baseline(baseline.root)
+        implementation_modules = [id for level in design.plan.levels for id in level] + design.plan.features
+        modules = implementation_modules + design.plan.recheck
         self._emit(
             "plan", baseline=state.baseline, modules={id: "done" if state.done(id) else "pending" for id in modules}
         )
@@ -132,14 +181,18 @@ class Implementation:
         combined = run_dir / "combined"
         self._assemble(combined, state, design)
         self.docker = Docker(run_dir, combined, self.project.root) if self.command_runner is None else None
+        if self.docker and any(not state.done(id) for id in implementation_modules):
+            runners = (self.runners.for_role(role) for role in ("coder", "auditor"))
+            if any(isinstance(runner, CommandRunner) and runner.sandboxed for runner in runners):
+                Sandbox.check_available()
         with self.docker.session() if self.docker else nullcontext():
             for number, level in enumerate(design.plan.levels):
                 if level:
                     self._emit("phase", phase="capabilities", level=number)
-                    self._phase(design, state, combined, level)
+                    self._phase(design, state, combined, level, profiles)
             if design.plan.features:
                 self._emit("phase", phase="features")
-                self._phase(design, state, combined, design.plan.features)
+                self._phase(design, state, combined, design.plan.features, profiles)
             self._recheck(design, state, combined)
             self._finalize(design, combined)
         # Keep the per-role diagnostics available after the temporary build is removed.
@@ -204,7 +257,9 @@ class Implementation:
                 snapshot.replace_subtrees(source, root, (module.code_dir, module.tests_dir))
         self._write_registration(root, design, state)
 
-    def _phase(self, design: Design, state: State, root: Path, modules: list[str]) -> None:
+    def _phase(
+        self, design: Design, state: State, root: Path, modules: list[str], profiles: prompts.ProjectProfiles
+    ) -> None:
         self.approvals.verify(design.change_id)
         pending = [id for id in modules if not state.done(id)]
         blocked = [
@@ -217,7 +272,7 @@ class Implementation:
         ]
         runnable = [id for id in pending if id not in blocked]
         with ThreadPoolExecutor(max_workers=self.jobs) as pool:
-            outcomes = list(pool.map(partial(self._module, design, root), runnable))
+            outcomes = list(pool.map(partial(self._module, design, root, state, profiles), runnable))
         outcomes += [Outcome(id, "blocked", "a dependency failed") for id in blocked]
         for outcome in outcomes:
             if outcome.status == DONE:
@@ -251,58 +306,38 @@ class Implementation:
 
     # -- one module ----------------------------------------------------------
 
-    def _module(self, design: Design, root: Path, module_id: str) -> Outcome:
+    def _module(
+        self, design: Design, root: Path, state: State, profiles: prompts.ProjectProfiles, module_id: str
+    ) -> Outcome:
         module = design.target.modules[module_id]
         workspace = self._run_dir(design.change_id) / "tasks" / slug(module_id)
         try:
             shutil.rmtree(workspace, ignore_errors=True)
-            self._project_module(root, workspace, design, module)
-            return self._module_tasks(design, module, workspace)
+            self._project_module(root, workspace, module)
+            previous = state.modules.get(module_id, {})
+            previous_failure = previous.get("detail") if previous.get("status") == "failed" else None
+            deltas = prompts.requirement_deltas(design.deltas, module_id)
+            context = prompts.ModuleContext(design.change_id, module, deltas, profiles)
+            return self._module_tasks(design, context, root, workspace, previous_failure)
         except Exception as error:
             return Outcome(module_id, "failed", f"{type(error).__name__}: {error}")
 
     @staticmethod
-    def _project_module(root: Path, workspace: Path, design: Design, module: Module) -> None:
-        graph = design.target.modules
-        selected = {module.id}
-        # Shared bootstrap and fixtures also need their runtime imports.
-        for path in [*sorted((root / "app").glob("*.py")), root / "tests/conftest.py"]:
-            if not path.is_file():
-                continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                names: list[str] = []
-                if isinstance(node, ast.Import):
-                    names = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
-                for name in names:
-                    parts = name.split(".")
-                    if parts[0] == "app" and len(parts) >= 3:
-                        candidate = "/".join(parts[1:3])
-                        if candidate in graph and candidate.startswith("capabilities/"):
-                            selected.add(candidate)
-        pending = list(selected)
-        while pending:
-            for dependency in graph[pending.pop()].dependency_ids:
-                if dependency not in selected:
-                    selected.add(dependency)
-                    pending.append(dependency)
-        shared = {"AGENTS.md", "pyproject.toml", "uv.lock", ".python-version", "alembic.ini"}
-        paths = []
-        files = snapshot.manifest(root)
-        for name in files:
-            if name in {GRAPH_PATH.as_posix(), DRAFT_GRAPH_PATH.as_posix()}:
-                continue
-            parts = name.split("/")
-            if name in shared or parts[0] == "static":
-                paths.append(name)
-            elif parts[0] in {"app", "tests"}:
-                if len(parts) >= 4 and parts[1] in {"features", "capabilities"}:
-                    id = "/".join(parts[1:3])
-                    if (parts[0] == "app" and id in selected) or id == module.id:
-                        paths.append(name)
-                elif parts[0] == "app" or parts[-1] == "conftest.py" or not parts[-1].startswith("test_"):
-                    paths.append(name)
+    def _project_module(root: Path, workspace: Path, module: Module) -> None:
+        shared = {
+            "AGENTS.md",
+            "pyproject.toml",
+            "uv.lock",
+            ".python-version",
+            "alembic.ini",
+            GRAPH_PATH.name,
+            DRAFT_GRAPH_PATH.name,
+        }
+        paths = [
+            name
+            for name in snapshot.manifest(root)
+            if name in shared or name.partition("/")[0] in {"app", "tests", "openspec", "static"}
+        ]
         snapshot.copy(root, workspace, paths)
         features = (module,) if module.type == "feature" else ()
         developing = module.name if module.type == "feature" else None
@@ -310,60 +345,307 @@ class Implementation:
             architecture.entrypoints_source(features, developing=developing)
         )
 
-    def _module_tasks(self, design: Design, module: Module, workspace: Path) -> Outcome:
-        change = design.change_id
-        has_tests = (self.project.root / module.tests_dir).is_dir()
+    def _module_tasks(
+        self, design: Design, context: prompts.ModuleContext, base: Path, workspace: Path, previous_failure: str | None
+    ) -> Outcome:
+        change = context.change
+        module = context.module
+        audit_base = base
+        original_files = _module_files(workspace, module)
+        pending = set(context.deltas)
+        accepted: set[str] = set()
+        coder_scope = pending.copy()
+        impact: list[dict[str, str]] = []
+        impact_diff = ""
+        approved = design.specs[module.id].scenarios()
+        required_scenarios = {
+            (delta.requirement.name, scenario.name)
+            for delta in design.deltas
+            if delta.spec == module.id and delta.operation in {"ADDED", "MODIFIED"} and delta.requirement
+            for scenario in delta.requirement.scenarios
+        } & approved
         feedback: str | None = None
-        tests_feedback: str | None = None
-        for attempt in range(1, self.max_attempts + 1):
-            if attempt == 1 or tests_feedback:
-                prompt = prompts.tester(change, module, design.specs, has_tests=has_tests, feedback=tests_feedback)
-                result, problem = self._task(workspace, change, "tester", module, prompt, attempt)
-                if problem:
-                    tests_feedback = problem
-                    continue
-                tests_feedback = None
-                # Without the module's code the spec tests must fail, or they prove nothing.
-                if (
-                    not (workspace / module.code_dir).exists()
-                    and self._command(
-                        ["uv", "run", "pytest", module.tests_dir, "-m", "spec", "-q"], workspace, module.id
+        findings: dict[str, dict[str, str]] = {}
+        audit_attempt = 0
+        passed_checks: list[str] | None = None
+        with TemporaryDirectory(dir=workspace.parent, prefix="review-") as directory:
+            last_audited = Path(directory) / "candidate"
+            for attempt in range(1, self.max_attempts + 1):
+                if passed_checks is None:
+                    prompt = prompts.coder(
+                        context,
+                        feedback=feedback,
+                        findings=findings,
+                        names=coder_scope,
+                        previous_failure=previous_failure,
                     )
-                    == 0
-                ):
-                    tests_feedback = "The spec tests pass without the module's implementation: they prove nothing."
-                    continue
-            prompt = prompts.coder(change, module, design.specs, feedback=feedback)
-            result, problem = self._task(workspace, change, "coder", module, prompt, attempt)
-            if problem:
-                feedback = problem
-                continue
-            if result.status == "needs_design":
-                return Outcome(module.id, "needs_design", str(result.data.get("reason", "")))
-            if result.status == "test_defect":
-                tests_feedback = "The coder reports a defective test: " + str(result.data.get("reason", ""))
-                continue
-            if result.status != DONE:
-                feedback = f"The coder reported {result.status!r}: {result.data.get('reason', '')}"
-                continue
-            checks = self._check(workspace, design, module.id, f"check-{attempt}")
-            if not checks.passed:
-                feedback = f"`bare check {module.id}` failed: {', '.join(checks.failed)}\n{checks.output}"
-                continue
-            prompt = prompts.auditor(change, module, design.specs)
-            result, problem = self._task(workspace, change, "auditor", module, prompt, attempt)
-            if problem:
-                feedback = problem
-                continue
-            if result.status == "accepted":
-                return Outcome(module.id, DONE, str(result.data.get("summary", "")))
-            feedback = "The independent audit rejected the module:\n" + json.dumps(result.data, indent=2)[:MAX_FEEDBACK]
-        return Outcome(module.id, "failed", (feedback or tests_feedback or "")[:MAX_FEEDBACK])
+                    result, problem = self._task(workspace, change, "coder", module, prompt, attempt)
+                    if problem:
+                        feedback = problem
+                        continue
+                    if result.status == "needs_design":
+                        return Outcome(module.id, "needs_design", str(result.data.get("reason", "")))
+                    if result.status != DONE:
+                        feedback = f"The coder reported {result.status!r}: {result.data.get('reason', '')}"
+                        continue
+                    regressions = {key: item for key, item in findings.items() if item["kind"] == "regression"}
+                    if regressions:
+                        with TemporaryDirectory(dir=directory, prefix="regressions-") as replay:
+                            rejected = Path(replay)
+                            snapshot.copy(last_audited, rejected, snapshot.manifest(last_audited))
+                            snapshot.replace_subtrees(workspace, rejected, (module.tests_dir,))
+                            feedback = self._verify_regressions(rejected, module, regressions, result, attempt)
+                        if feedback:
+                            continue
+                    checks = self._check(workspace, design, module.id, f"check-{attempt}")
+                    if not checks.passed:
+                        feedback = f"`bare check {module.id}` failed: {', '.join(checks.failed)}\n{checks.output}"
+                        continue
+                    passed_checks = checks.performed
+                current_files = _module_files(workspace, module)
+                changed_files = snapshot.changes(original_files, current_files)
+                required = {pair for pair in required_scenarios if pair[0] in pending}
+                patch = workspace / prompts.AUDIT_DIFF
+                candidate_diff = _audit_diff(audit_base, workspace, changed_files)
+                audit_diff = (
+                    f"Diff associated with requested rechecks:\n{impact_diff}\nLatest diff:\n{candidate_diff}"
+                    if impact_diff
+                    else candidate_diff
+                )
+                patch.write_text(audit_diff, encoding="utf-8")
+                try:
+                    audit_feedback = None
+                    for _ in range(2):
+                        audit_attempt = max(attempt, audit_attempt + 1)
+                        prompt = prompts.auditor(
+                            context,
+                            passed_checks=passed_checks,
+                            tests=architecture.spec_test_index(workspace, module),
+                            changed_files=changed_files,
+                            required_scenarios=required,
+                            names=pending,
+                            accepted=accepted,
+                            feedback=audit_feedback,
+                            impact=impact,
+                            prior_findings=findings,
+                        )
+                        result, problem = self._task(workspace, change, "auditor", module, prompt, audit_attempt)
+                        if problem:
+                            audit_feedback = problem
+                            continue
+                        reviewed = self._audit_findings(approved, required, result)
+                        recheck = self._audit_rechecks(accepted, result)
+                        errors = [value for value in (reviewed, recheck) if isinstance(value, str)]
+                        if errors:
+                            audit_feedback = (
+                                "Invalid audit report. " + "\n".join(errors)
+                                + "\nCorrect only the invalid entries without repeating the audit:\n"
+                                + json.dumps(result.data)
+                            )
+                            continue
+                        break
+                    else:
+                        assert audit_feedback is not None
+                        return Outcome(module.id, "failed", audit_feedback[:MAX_FEEDBACK])
+                finally:
+                    patch.unlink(missing_ok=True)
+                assert not isinstance(reviewed, str) and not isinstance(recheck, str)
+                if result.status == "accepted" and not recheck:
+                    return Outcome(module.id, DONE, str(result.data.get("summary", "")))
+                for kind, status in (("needs_design", "needs_design"), ("out_of_scope", "failed")):
+                    blockers = [
+                        f"{item['location']}: {item['message']}" for item in reviewed.values() if item["kind"] == kind
+                    ]
+                    if blockers:
+                        return Outcome(module.id, status, "\n".join(blockers))
+                findings = reviewed
+                coder_scope = {
+                    item["requirement"] for item in findings.values() if "requirement" in item
+                } & context.deltas.keys()
+                recheck_names = {item["requirement"] for item in recheck}
+                accepted.update(pending - coder_scope)
+                pending = coder_scope | recheck_names
+                accepted.difference_update(pending)
+                impact = recheck
+                impact_diff = candidate_diff if recheck and findings else ""
+                feedback = None
+                if findings:
+                    shutil.rmtree(last_audited, ignore_errors=True)
+                    snapshot.copy(workspace, last_audited, snapshot.manifest(workspace))
+                    audit_base = last_audited
+                    original_files = current_files
+                    passed_checks = None
+        detail = (
+            feedback
+            or (
+                "Audit rejected the candidate: " + json.dumps(findings)
+                if findings
+                else "Outstanding requirement rechecks: " + ", ".join(sorted(pending))
+            )
+        )
+        return Outcome(module.id, "failed", detail[:MAX_FEEDBACK])
+
+    @staticmethod
+    def _audit_findings(
+        approved: set[tuple[str, str]], required: set[tuple[str, str]], result: TaskResult
+    ) -> dict[str, dict[str, str]] | str:
+        items = result.data.get("findings")
+        requirements = result.data.get("requirements")
+        if not isinstance(items, list) or not isinstance(requirements, list):
+            return "Provide requirements and findings arrays."
+        terminal = any(
+            isinstance(item, dict) and item.get("kind") in ("needs_design", "out_of_scope") for item in items
+        )
+        seen: set[tuple[str, str]] = set()
+        unresolved: set[tuple[str, str]] = set()
+        for row in requirements:
+            if not isinstance(row, dict):
+                return "Each scenario result must be an object."
+            name, scenario, status = row.get("requirement"), row.get("scenario"), row.get("status")
+            if (
+                not isinstance(name, str)
+                or not isinstance(scenario, str)
+                or status not in ("met", "not_met", "no_evidence")
+            ):
+                return "Each result needs an approved requirement and scenario name and a valid status."
+            pair = (name, scenario)
+            if pair not in required or pair in seen:
+                return f"Scenario outside this audit or reported twice: {name} / {scenario}."
+            seen.add(pair)
+            if status != "met":
+                unresolved.add(pair)
+            elif (
+                not isinstance(refs := row.get("evidence"), list)
+                or not refs
+                or any(not isinstance(ref, str) or not ref.strip() for ref in refs)
+            ):
+                return f"Missing evidence for {name} / {scenario}."
+        if not terminal and (missing := required - seen):
+            return "Missing changed scenarios: " + ", ".join(f"{req} / {case}" for req, case in sorted(missing))
+        if result.status == "accepted":
+            if items or unresolved:
+                return "An accepted report cannot have unresolved findings or scenarios."
+            return {}
+        if result.status != "rejected" or not items:
+            return "Provide an accepted verdict or a rejected verdict with at least one finding."
+        findings: dict[str, dict[str, str]] = {}
+        for item in items:
+            fields = ("id", "kind", "location", "message")
+            if not isinstance(item, dict) or any(
+                not isinstance(item.get(key), str) or not item[key].strip() for key in fields
+            ):
+                return "Each finding needs a nonempty ID, kind, location and message."
+            kind = item["kind"]
+            if item["id"] in findings or kind not in {
+                "regression",
+                "test_defect",
+                "out_of_spec",
+                "needs_design",
+                "out_of_scope",
+            }:
+                return f"Finding {item['id']} has a duplicate ID or unknown kind {kind!r}."
+            if kind in {"regression", "test_defect", "out_of_spec"}:
+                fields += ("expected", "observed")
+            if kind in {"regression", "out_of_spec"}:
+                fields += ("reproduction",)
+            if kind in {"regression", "test_defect"}:
+                fields += ("requirement", "scenario")
+            elif kind == "out_of_spec" and "requirement" in item:
+                fields += ("requirement",)
+            missing_fields = [key for key in fields if not isinstance(item.get(key), str) or not item[key].strip()]
+            if missing_fields:
+                return f"Finding {item['id']} is missing: " + ", ".join(missing_fields)
+            if kind in {"regression", "test_defect"}:
+                pair = (item["requirement"], item["scenario"])
+                if pair not in approved:
+                    return f"Finding {item['id']} names an unknown scenario: {pair[0]} / {pair[1]}."
+                unresolved.discard(pair)
+            findings[item["id"]] = {key: item[key] for key in fields}
+        if unresolved and not any(item["kind"] in {"needs_design", "out_of_scope"} for item in findings.values()):
+            pairs = ", ".join(f"{req} / {case}" for req, case in sorted(unresolved))
+            return "Unresolved scenarios without findings: " + pairs
+        return findings
+
+    @staticmethod
+    def _audit_rechecks(accepted: set[str], result: TaskResult) -> list[dict[str, str]] | str:
+        items = result.data.get("recheck", [])
+        if not isinstance(items, list):
+            return "Provide recheck as an array."
+        seen: set[str] = set()
+        recheck: list[dict[str, str]] = []
+        for item in items:
+            fields = ("requirement", "location", "reason")
+            if not isinstance(item, dict) or any(
+                not isinstance(item.get(key), str) or not item[key].strip() for key in fields
+            ):
+                return "Each recheck needs a requirement name, location and reason."
+            name = item["requirement"]
+            if name not in accepted:
+                if not accepted:
+                    return f"Remove recheck entry {name!r}. Return an empty recheck array."
+                allowed = ", ".join(sorted(accepted))
+                return f"Remove recheck entry {name!r}. Eligible requirements: {allowed}."
+            if name in seen:
+                return f"Remove the duplicate recheck entry {name!r}."
+            seen.add(name)
+            recheck.append({key: item[key] for key in fields})
+        return recheck
+
+    def _verify_regressions(
+        self, workspace: Path, module: Module, findings: dict[str, dict[str, str]], result: TaskResult, attempt: int
+    ) -> str | None:
+        nodes = result.data.get("regressions")
+        if result.status != DONE or not isinstance(nodes, dict) or nodes.keys() != findings.keys():
+            return "Provide one pytest node ID for each behavioral regression in the regressions object."
+        verified: dict[str, str] = {}
+        for finding in findings:
+            node = nodes[finding]
+            if not isinstance(node, str):
+                return f"{finding}: pytest node ID must be a string."
+            filename, separator, test = node.partition("::")
+            path = Path(filename)
+            if (
+                not separator
+                or not test
+                or path.suffix != ".py"
+                or outside_scope([filename], (f"{module.tests_dir}/",))
+                or not (workspace / path).is_file()
+            ):
+                return f"{finding}: expected a pytest test node inside {module.tests_dir}."
+            approved = (findings[finding]["requirement"], findings[finding]["scenario"])
+            function = test.split("[", 1)[0].rsplit("::", 1)[-1]
+            try:
+                markers = architecture.spec_markers(workspace / path)
+            except SyntaxError:
+                return f"{finding}: syntax error in {filename}."
+            if not any(name == function and marker == approved for _, name, marker in markers):
+                return f"{finding}: {node} needs the spec marker for {approved[0]} / {approved[1]}."
+            verified[finding] = node
+        if len(set(verified.values())) != len(verified):
+            return "Provide a distinct failing test node for each behavioral regression."
+        for node in verified.values():
+            output = io.StringIO()
+            status = self._command(
+                ["uv", "run", "pytest", node, "-m", "spec", "-q", "-p", "no:cacheprovider"],
+                workspace,
+                f"{module.id}/regressions-{attempt}",
+                out=output,
+            )
+            if status != 1 or not any(
+                line == f"FAILED {node}" or line.startswith(f"FAILED {node} - ")
+                for line in output.getvalue().splitlines()
+            ):
+                summary = output.getvalue()[-2000:]
+                return f"{node} must fail as an executed spec test on the rejected code.\n{summary}"
+        return None
 
     def _task(
         self, workspace: Path, change: str, role: str, module: Module, prompt: str, attempt: int
     ) -> tuple[TaskResult, str | None]:
+        runner = self.runners.for_role(role)
         fields = {"module": module.id, "role": role, "attempt": attempt}
+        if isinstance(runner, CommandRunner):
+            fields.update(runner.task_metadata())
         self._emit("task_started", **fields, status="running")
         try:
             result, problem = self._execute_task(workspace, change, role, module, prompt, attempt)
@@ -378,6 +660,7 @@ class Implementation:
         self._emit(
             "task_finished",
             **fields,
+            **result.metrics,
             status="failed" if problem else detail(result.status),
             detail=detail(str(message)),
         )
@@ -389,11 +672,15 @@ class Implementation:
         before = snapshot.manifest(workspace)
         shutil.rmtree(workspace / ".bare", ignore_errors=True)
         scopes = write_scope(role, module.id)
-        env = self._env(module.id)
+        runner = self.runners.for_role(role)
+        env = self._env(module.id) if self.docker is None else {}
 
         def execute(command: list[str], input: str | None, timeout: int):
             assert self.docker is not None
-            return self.docker.agent(command, workspace, env, scopes, input=input, timeout=timeout)
+            if isinstance(runner, CommandRunner) and runner.sandboxed:
+                sandbox = Sandbox(self.docker.package_mount)
+                return sandbox.agent(command, workspace, scopes, module=module.id, input=input, timeout=timeout)
+            return self.docker.agent(command, workspace, self._env(module.id), scopes, input=input, timeout=timeout)
 
         task = Task(
             role=role,
@@ -406,9 +693,10 @@ class Implementation:
         with TemporaryDirectory(dir=workspace.parent, prefix="rollback-") as directory:
             original = Path(directory)
             snapshot.copy(workspace, original, before)
-            result = self.runners.for_role(role).run(task)
+            result = runner.run(task)
             self._log_path(change, module.id, f"{role}-{attempt}").write_text(
-                f"{prompt}\n\n--- result ---\n{json.dumps(result.data, indent=2)}\n\n--- output ---\n{result.output}"
+                f"{prompt}\n\n--- result ---\n{json.dumps(result.data, indent=2)}"
+                f"\n\n--- output ---\n{result.output}\n\n--- model usage ---\n{json.dumps(result.metrics, indent=2)}"
             )
             violations = outside_scope(snapshot.changes(before, snapshot.manifest(workspace)), scopes)
             if violations or not result.ok:
@@ -435,6 +723,9 @@ class Implementation:
     # -- checks ----------------------------------------------------------------
 
     def _check(self, root: Path, design: Design, module: str | None, stage: str) -> CheckOutput:
+        scope = module or "finalize"
+        # A candidate can change a migration without changing its revision ID.
+        database_scope = f"{scope}/{stage}"
         fields = {"module": module, "stage": stage}
         self._emit("check_started", **fields, status="running")
         buffer = io.StringIO()
@@ -445,19 +736,63 @@ class Implementation:
                 module,
                 specs=design.specs,
                 out=buffer,
-                runner=lambda command, cwd, _: self._command(command, cwd, module or "finalize", out=buffer),
+                runner=lambda command, cwd, _: self._command(command, cwd, database_scope, out=buffer),
             )
-            self._log_path(design.change_id, module or "finalize", stage).write_text(buffer.getvalue())
+            failed = list(result.failed)
+            performed = list(result.performed)
+            candidate_database_check = module == DATABASE_MODULE and stage.startswith("check-")
+            final_database_check = (
+                module is None and DATABASE_MODULE in design.plan.affected and DATABASE_MODULE in design.target.modules
+            )
+            if candidate_database_check or final_database_check:
+                migration_passed = self._check_migration_upgrade(root, design, database_scope, buffer)
+                if migration_passed is not None:
+                    performed.append(MIGRATION_CHECK)
+                    if not migration_passed:
+                        failed.append(MIGRATION_CHECK)
+            self._log_path(design.change_id, scope, stage).write_text(buffer.getvalue())
         except Exception as error:
             self._emit("check_finished", **fields, status="failed", detail=detail(str(error)))
             raise
         self._emit(
             "check_finished",
             **fields,
-            status="passed" if result.passed else "failed",
-            detail=detail(", ".join(result.failed)),
+            status="failed" if failed else "passed",
+            detail=detail(", ".join(failed)),
         )
-        return CheckOutput(result.passed, result.failed, buffer.getvalue()[-MAX_FEEDBACK:])
+        return CheckOutput(not failed, failed, checker.failure_feedback(failed, buffer.getvalue()), performed)
+
+    def _check_migration_upgrade(self, root: Path, design: Design, scope: str, out: io.StringIO) -> bool | None:
+        baseline = self._run_dir(design.change_id) / "baseline"
+        baseline_config = baseline / "alembic.ini"
+        candidate_config = root / "alembic.ini"
+        if not baseline_config.is_file() and not candidate_config.is_file():
+            return None
+
+        print(f"==> {MIGRATION_CHECK}", file=out)
+        if not candidate_config.is_file():
+            print("  Candidate is missing alembic.ini.", file=out)
+            return False
+
+        for revision in sorted((baseline / MIGRATION_VERSIONS).glob("*.py")):
+            relative = revision.relative_to(baseline)
+            candidate = root / relative
+            if not candidate.is_file() or candidate.read_bytes() != revision.read_bytes():
+                print(f"  Approved migration was changed or removed: {relative}", file=out)
+                return False
+
+        database = f"{scope}/migration"
+        steps = [("create an empty test database", ["uv", "run", "python", "-c", CREATE_TEST_DATABASE], root)]
+        upgrade = ["uv", "run", "alembic", "upgrade", "head"]
+        if baseline_config.is_file():
+            steps.append(("apply approved baseline", upgrade, baseline))
+        steps.append(("upgrade to candidate head", upgrade, root))
+        for label, command, cwd in steps:
+            print(f"  {label}", file=out)
+            if self._command(command, cwd, database, out=out):
+                print(f"  Failed to {label}.", file=out)
+                return False
+        return True
 
     def _recheck(self, design: Design, state: State, root: Path) -> None:
         pending = [id for id in design.plan.recheck if not state.done(id)]
