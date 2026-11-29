@@ -572,25 +572,34 @@ def test_scheduler_checks_postgresql_upgrade_from_approved_snapshot(about_projec
     assert len({migration_calls[index][2] for index in (0, 3, 6)}) == 3
 
 
-@pytest.mark.parametrize("invalid_recheck", [False, True])
-def test_invalid_audit_report_retries_only_auditor(about_project, invalid_recheck):
+@pytest.mark.parametrize(
+    ("problem", "expected_error"),
+    [
+        ("missing scenarios", "Missing changed scenarios:"),
+        ("unaccepted requirement", "Remove recheck entry 'Existing requirement'."),
+        ("wrong field", "Each recheck needs a requirement name, location and reason."),
+    ],
+)
+def test_invalid_audit_report_retries_only_auditor(about_project, problem, expected_error):
     approve(about_project)
     audits = []
+    progress = []
 
     def handler(task):
         if task.role == "auditor" and task.module == "capabilities/greeting" and not audits:
             audits.append(task)
-            if invalid_recheck:
-                return {
-                    **good(task),
-                    "recheck": [
-                        {"requirement": "Existing requirement", "location": "test_greeting.py:1", "reason": "Verify it"}
-                    ],
-                }
-            return {"verdict": "accepted", "requirements": [], "findings": []}
+            report = good(task)
+            if problem == "missing scenarios":
+                report["requirements"] = []
+            else:
+                reason_key = "possible_impact" if problem == "wrong field" else "reason"
+                report["recheck"] = [
+                    {"requirement": "Existing requirement", "location": "test_greeting.py:1", reason_key: "Verify it"}
+                ]
+            return report
         return good(task)
 
-    implement, runner = implementation(about_project, handler, max_attempts=1)
+    implement, runner = implementation(about_project, handler, max_attempts=1, out=progress.append)
     assert implement.run("add-about")["archived"]
     greeting = [task for task in runner.tasks if task.module == "capabilities/greeting"]
     assert [task.role for task in greeting] == ["coder", "auditor", "auditor"]
@@ -600,12 +609,21 @@ def test_invalid_audit_report_retries_only_auditor(about_project, invalid_rechec
     assert initial_checks
     assert retry_checks == initial_checks
     assert "Previously accepted requirement names: (none)" in greeting[-1].prompt
-    if invalid_recheck:
-        assert "Invalid audit report. Remove recheck entry 'Existing requirement'." in greeting[-1].prompt
-        assert "Return an empty recheck array." in greeting[-1].prompt
-    else:
-        assert "Invalid audit report. Missing changed scenarios:" in greeting[-1].prompt
+    assert f"Invalid audit report. {expected_error}" in greeting[-1].prompt
     assert '"verdict": "accepted"' in greeting[-1].prompt
+    assert '"reason" (the possible impact)' in greeting[1].prompt
+    events = [json.loads(line) for line in event_path(Project(about_project), "add-about").read_text().splitlines()]
+    audits = [
+        event
+        for event in events
+        if event["event"] == "task_finished"
+        and event["module"] == "capabilities/greeting"
+        and event["role"] == "auditor"
+    ]
+    assert [(event["attempt"], event["status"]) for event in audits] == [(1, "failed"), (2, "accepted")]
+    assert audits[0]["detail"].startswith(f"Invalid audit report. {expected_error}")
+    assert any("auditor (attempt 1): failed (Invalid audit report." in line for line in progress)
+    assert "  capabilities/greeting / auditor (attempt 2): accepted (ok)" in progress
 
 
 @pytest.mark.parametrize("kind", ["needs_design", "out_of_scope"])

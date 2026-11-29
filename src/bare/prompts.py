@@ -101,8 +101,9 @@ The scheduler ran these checks on this candidate:
 2. Report any observable behavior introduced by the diff outside the approved change. Private
    implementation choices are allowed where they preserve approved behavior.
 3. If the diff could affect a previously accepted requirement listed by name, request its recheck
-   with the requirement name, location and possible impact. Use only the names in the supplied
-   recheck list, each at most once. If the list is empty, return "recheck": [].
+   with an object containing "requirement" (the exact name), "location" (file and line), and
+   "reason" (the possible impact). Use each supplied name at most once. If none need a recheck,
+   return "recheck": [].
    Report concrete problems outside the approved change as findings using the kinds below.
 4. Reject for unresolved findings; accept when the affected behavior is supported by the evidence.
    Every blocker must have a unique ID and one kind:

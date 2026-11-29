@@ -457,6 +457,7 @@ class Implementation:
                         previous_failure=previous_failure,
                     )
                     result, problem = self._task(workspace, change, "coder", module, prompt, attempt)
+                    self._finish_task(module, "coder", attempt, result, problem)
                     if problem:
                         feedback = problem
                         continue
@@ -508,14 +509,17 @@ class Implementation:
                         )
                         result, problem = self._task(workspace, change, "auditor", module, prompt, audit_attempt)
                         if problem:
+                            self._finish_task(module, "auditor", audit_attempt, result, problem)
                             audit_feedback = problem
                             continue
                         reviewed = self._audit_findings(approved, required, result)
                         recheck = self._audit_rechecks(accepted, result)
                         errors = [value for value in (reviewed, recheck) if isinstance(value, str)]
-                        if errors:
+                        problem = "Invalid audit report. " + "\n".join(errors) if errors else None
+                        self._finish_task(module, "auditor", audit_attempt, result, problem)
+                        if problem:
                             audit_feedback = (
-                                "Invalid audit report. " + "\n".join(errors)
+                                problem
                                 + "\nCorrect only the invalid entries without repeating the audit:\n"
                                 + json.dumps(result.data)
                             )
@@ -719,16 +723,22 @@ class Implementation:
     def _task(
         self, workspace: Path, change: str, role: str, module: Module, prompt: str, attempt: int
     ) -> tuple[TaskResult, str | None]:
-        runner = self.runners.for_role(role)
-        fields = {"module": module.id, "role": role, "attempt": attempt}
-        if isinstance(runner, CommandRunner):
-            fields.update(runner.task_metadata())
+        fields = self._task_fields(module, role, attempt)
         self._emit("task_started", **fields, status="running")
         try:
-            result, problem = self._execute_task(workspace, change, role, module, prompt, attempt)
+            return self._execute_task(workspace, change, role, module, prompt, attempt)
         except Exception as error:
             self._emit("task_finished", **fields, status="failed", detail=detail(str(error)))
             raise
+
+    def _task_fields(self, module: Module, role: str, attempt: int) -> dict[str, Any]:
+        fields: dict[str, Any] = {"module": module.id, "role": role, "attempt": attempt}
+        runner = self.runners.for_role(role)
+        if isinstance(runner, CommandRunner):
+            fields.update(runner.task_metadata())
+        return fields
+
+    def _finish_task(self, module: Module, role: str, attempt: int, result: TaskResult, problem: str | None) -> None:
         message = problem or result.data.get("reason") or result.data.get("summary") or ""
         if not problem and result.status == "rejected":
             findings = result.data.get("findings")
@@ -736,12 +746,11 @@ class Implementation:
                 message = findings[0].get("message") or message
         self._emit(
             "task_finished",
-            **fields,
+            **self._task_fields(module, role, attempt),
             **result.metrics,
             status="failed" if problem else detail(result.status),
             detail=detail(str(message)),
         )
-        return result, problem
 
     def _execute_task(
         self, workspace: Path, change: str, role: str, module: Module, prompt: str, attempt: int
