@@ -23,8 +23,6 @@ dev = ["pytest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# scripts/sample_app_builder.py, used by the sample_app drift test.
-pythonpath = ["scripts"]
 # Fixture projects contain test_*.py files of their own.
 norecursedirs = ["fixtures"]
 

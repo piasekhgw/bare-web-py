@@ -2,5 +2,3 @@
 /dist/
 __pycache__/
 .pytest_cache/
-/sample_app/zap-report.html
-/test-app/

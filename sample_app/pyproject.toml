@@ -1,5 +1,5 @@
 [project]
-name = "sample_app"
+name = "sample-app"
 version = "0.1.0"
 requires-python = ">=3.15"
 dependencies = [
@@ -45,13 +45,14 @@ package = false
 entrypoint = "app.main:app"
 
 [tool.bare]
+tools = ["codex"]
 # The coding agents `bare implement` runs: coder tasks use `runner`,
 # the independent audit uses `auditor` (preferably another model). Presets:
 # "claude", "codex", "copilot"; or a name defined under [tool.bare.runners.<name>]
 # with `command = ["my-agent", "--prompt", "{prompt}"]`. `timeout` (seconds, default
 # 3600) limits each task.
-runner = "claude"
-auditor = "claude"
+runner = "codex"
+auditor = "codex"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

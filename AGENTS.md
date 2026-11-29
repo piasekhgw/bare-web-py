@@ -61,8 +61,8 @@ Run deterministic checks and their isolated databases in Docker, using an enviro
 ## Development
 
 - `src/bare/template/` is the single project template and source of truth. Copy real runnable files with guarded substitutions; no templating engine or module templates. Skills live separately under `src/bare/skills/`.
-- Regenerate `sample_app/` with `uv run scripts/sample_app.py generate`; keep the drift test and explicitly remove obsolete generated files.
-- Run `uv run pytest` and `uv run scripts/sample_app.py test` after template changes (the latter uses PostgreSQL `sample_app_test`). Retain Docker OWASP ZAP baseline (`uv run scripts/zap.py`, fail on warnings) for template changes/CI, not each agent iteration.
+- Maintain `sample_app/` as a standalone example application. Edit it directly when demonstrating application changes.
+- Run `uv run pytest` for the CLI and `uv run --directory sample_app --locked pytest` for the example app with PostgreSQL (`sample_app_test` by default).
 
 ## Refactoring roadmap
 
@@ -73,4 +73,4 @@ Reuse existing generator, sample app, checks and test-first/audit code. These ar
 - [x] Implement two-phase CLI and two skills; prevent approval bypass.
 - [x] Implement isolated coder and auditor tasks, agent runner, level scheduler and safe resume; test with fake runner.
 - [x] Adapt traceability, architecture and quality checks; test graph violations, migration upgrades, jobs, bootstrap and approval invalidation.
-- [ ] Regenerate sample app, update fixtures and drift tests, run both suites and ZAP; publish the package.
+- [ ] Publish the package.

@@ -6,9 +6,10 @@ The landing page at `/`, which shows the application name and showcases the shar
 
 ## Requirements
 
-### Requirement: Home page
-`GET /` SHALL answer 200 with an HTML page in the shared layout that shows the application name and an example of every ui component (buttons, badges, a form with an input field and a modal).
+### Requirement: Home navigation
 
-#### Scenario: Showcase
+The feature SHALL export its `APIRouter` named `router` from its routes package. `GET /` SHALL respond 200 with an HTML page in the shared layout showing the application name and links to `/register`, `/login`, and `/posts`.
+
+#### Scenario: Home provides entry points
 - **WHEN** a visitor requests `/`
-- **THEN** the answer is a 200 HTML page with the application name, buttons, badges, a search input and a popover dialog
+- **THEN** the page displays the application name and links to register, sign in, and view posts

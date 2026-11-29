@@ -26,7 +26,7 @@ class ProjectGenerator:
     """Files are copied verbatim; the only substitutions are the explicit ones in `_render`.
 
     bare_path: point the generated pyproject.toml at a local bare-py checkout
-    (used by sample_app/, which lives inside this repository).
+    (for developing against a local bare-py checkout).
     tools: the agent integrations selected by `bare init`, if applicable.
     runner, auditor: the [tool.bare] coding agents of `bare implement`.
     """

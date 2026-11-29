@@ -1,6 +1,8 @@
 /.venv
 /.env
 /.bare/
+/.ruff_cache/
+/zap-report.html
 /static/app.css
 __pycache__/
 .pytest_cache/

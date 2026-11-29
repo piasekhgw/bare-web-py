@@ -10,7 +10,17 @@ or, in a route, `session: SessionDep`. Consumers write SQLAlchemy queries
 directly; only the `database` task changes models or migrations.
 """
 
-from app.capabilities.database.models import Base
+from app.capabilities.database.models import Account, AuthRateWindow, AuthSession, Base, PasswordResetGrant, Post
 from app.capabilities.database.session import Session, SessionDep, get_session
 
-__all__ = ["Base", "Session", "SessionDep", "get_session"]
+__all__ = [
+    "Account",
+    "AuthRateWindow",
+    "AuthSession",
+    "Base",
+    "PasswordResetGrant",
+    "Post",
+    "Session",
+    "SessionDep",
+    "get_session",
+]
