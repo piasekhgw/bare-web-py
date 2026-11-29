@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from bare.errors import ToolError
-from bare.runner import PRESETS
-from bare.sandbox import PROJECT, Sandbox
-from bare.telemetry import CODEX_SESSION_METADATA, agent_metrics
-from bare.workspace import write_scope
+from bare_web_py.errors import ToolError
+from bare_web_py.runner import PRESETS
+from bare_web_py.sandbox import PROJECT, Sandbox
+from bare_web_py.telemetry import CODEX_SESSION_METADATA, agent_metrics
+from bare_web_py.workspace import write_scope
 
 
 @pytest.mark.parametrize(
@@ -122,7 +122,7 @@ def test_sandbox_reports_provider_login_failure(tmp_path, monkeypatch, agent, me
         Sandbox(None).agent(PRESETS[agent], tmp_path, (), module="features/posts", input=None, timeout=30)
 
     assert instruction in str(error.value)
-    assert "rerun `bare implement`" in str(error.value)
+    assert "rerun `bare-web-py implement`" in str(error.value)
     assert calls == ["create", "exec", "exec", "exec", "rm"]
 
 

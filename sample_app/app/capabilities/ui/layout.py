@@ -3,7 +3,7 @@ from htpy import Node, with_children
 
 from app.capabilities.ui.components import card
 
-# `bare init` rewrites APP_NAME, shown in page titles.
+# `bare-web-py init` rewrites APP_NAME, shown in page titles.
 APP_NAME = "sample_app"
 
 # htmx is loaded from a CDN pinned to exact versions with Subresource

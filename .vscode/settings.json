@@ -2,6 +2,6 @@
     "python.defaultInterpreterPath": "${workspaceFolder}/sample_app/.venv/bin/python",
     "python.analysis.extraPaths": [
         "${workspaceFolder}/sample_app",
-        "${workspaceFolder}/src/bare/template"
+        "${workspaceFolder}/src/bare_web_py/template"
     ]
 }

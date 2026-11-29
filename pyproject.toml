@@ -1,5 +1,5 @@
 [project]
-name = "bare-py"
+name = "bare-web-py"
 version = "0.1.0"
 description = "Development-only CLI for spec-driven development of modular FastAPI applications: LLMs design and implement, deterministic code enforces architecture, approval, execution order and checks."
 license = "MIT"
@@ -9,14 +9,14 @@ requires-python = ">=3.12"
 dependencies = ["pydantic>=2,<3"]
 
 [project.scripts]
-bare = "bare.cli:main"
+bare-web-py = "bare_web_py.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "bare"
+module-name = "bare_web_py"
 
 [dependency-groups]
 dev = ["pytest"]
@@ -28,7 +28,7 @@ norecursedirs = ["fixtures"]
 
 [tool.ruff]
 line-length = 120
-extend-exclude = ["sample_app", "src/bare/template", "tests/fixtures"]
+extend-exclude = ["sample_app", "src/bare_web_py/template", "tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

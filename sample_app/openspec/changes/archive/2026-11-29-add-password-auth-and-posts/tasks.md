@@ -12,4 +12,4 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Verify the registered routes and whole-application checks through the Bare scheduler, then archive and promote the verified graph through finalization.
+- [ ] 3.1 Verify the registered routes and whole-application checks through the bare-web-py scheduler, then archive and promote the verified graph through finalization.

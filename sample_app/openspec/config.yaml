@@ -1,11 +1,11 @@
 schema: spec-driven
 
 context: |
-  A bare-py application (see AGENTS.md). Spec paths are module IDs:
+  A bare-web-py application (see AGENTS.md). Spec paths are module IDs:
   specs/features/<name>/spec.md and specs/capabilities/<name>/spec.md.
-  Design changes with the bare-design skill and validate them with
-  `bare design <change-id>`; implementation runs only through
-  `bare implement <change-id>` after human approval.
+  Design changes with the bare-web-py-design skill and validate them with
+  `bare-web-py design <change-id>`; implementation runs only through
+  `bare-web-py implement <change-id>` after human approval.
 
 rules:
   design:
@@ -16,7 +16,7 @@ rules:
 operations:
   apply:
     guidance:
-      - Never apply a change directly. After human approval run `bare implement <change-id>`.
+      - Never apply a change directly. After human approval run `bare-web-py implement <change-id>`.
   archive:
     guidance:
-      - "`bare implement` archives the change after verification and finalization; do not archive by hand."
+      - "`bare-web-py implement` archives the change after verification and finalization; do not archive by hand."

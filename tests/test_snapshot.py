@@ -1,6 +1,6 @@
 import pytest
 
-from bare import snapshot
+from bare_web_py import snapshot
 
 
 def test_resumes_after_interruption_during_publication(tmp_path, monkeypatch):

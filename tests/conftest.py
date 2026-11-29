@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from bare.approval import Approvals
-from bare.git import Git
-from bare.openspec import OpenSpec
-from bare.project import Project
-from bare.project_generator import ProjectGenerator
-from bare.specs import Delta, Requirement, Scenario, Spec, apply
+from bare_web_py.approval import Approvals
+from bare_web_py.git import Git
+from bare_web_py.openspec import OpenSpec
+from bare_web_py.project import Project
+from bare_web_py.project_generator import ProjectGenerator
+from bare_web_py.specs import Delta, Requirement, Scenario, Spec, apply
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 ABOUT = FIXTURES_DIR / "add-about"
@@ -75,7 +75,7 @@ def render_spec(spec: Spec) -> str:
 
 
 class FakeOpenSpec(OpenSpec):
-    """The OpenSpec CLI subset bare uses, reading and writing the Markdown in the project."""
+    """The OpenSpec CLI subset bare-web-py uses, reading and writing the Markdown in the project."""
 
     def __init__(self, root: Path, issues: list[str] | None = None):
         super().__init__(root)

@@ -6,12 +6,12 @@ import pytest
 from conftest import ABOUT, FakeOpenSpec, approve
 from test_scheduler import Commands, good
 
-from bare import errors, runner
-from bare import status as implementation_status
-from bare.cli import CLI
-from bare.graph import DependencyGraph
-from bare.initializer import parse_tools
-from bare.runner import FakeRunner, Runners
+from bare_web_py import errors, runner
+from bare_web_py import status as implementation_status
+from bare_web_py.cli import CLI
+from bare_web_py.graph import DependencyGraph
+from bare_web_py.initializer import parse_tools
+from bare_web_py.runner import FakeRunner, Runners
 
 
 def run_cli(*argv, cwd, interactive=False, answer="", runner=None):
@@ -61,10 +61,10 @@ def test_implement_passes_model_to_runner_configuration(about_project):
 
 
 def test_version_and_help(tmp_path):
-    assert run_cli("version", cwd=tmp_path)[:2] == (0, version("bare-py") + "\n")
+    assert run_cli("version", cwd=tmp_path)[:2] == (0, version("bare-web-py") + "\n")
     status, out, _ = run_cli(cwd=tmp_path)
     assert status == 0
-    assert "bare implement <change-id>" in out
+    assert "bare-web-py implement <change-id>" in out
 
 
 def test_unknown_command_is_a_usage_error(tmp_path):
@@ -89,8 +89,8 @@ def test_init_creates_the_application_with_skills(tmp_path):
     config = (root / "pyproject.toml").read_text()
     assert 'tools = ["claude", "codex"]' in config
     assert 'runner = "claude"\nauditor = "codex"\n' in config
-    assert (root / ".agents" / "skills" / "bare-design" / "SKILL.md").is_file()
-    assert (root / ".claude" / "skills" / "bare-implement" / "SKILL.md").is_file()
+    assert (root / ".agents" / "skills" / "bare-web-py-design" / "SKILL.md").is_file()
+    assert (root / ".claude" / "skills" / "bare-web-py-implement" / "SKILL.md").is_file()
     assert (root / "CLAUDE.md").read_text() == "@AGENTS.md\n"
     assert (root / ".agents" / "skills" / "openspec-propose").is_dir()
     for skill in ("openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"):
@@ -105,7 +105,7 @@ def test_tools_add_preserves_project_configuration_and_is_idempotent(tmp_path):
     original = config.read_text().replace('tools = ["codex"]', 'tools = [ # enabled tools\n    "codex",\n]')
     config.write_text(original)
     skills = root / ".agents" / "skills"
-    shared_skill = skills / "bare-design" / "SKILL.md"
+    shared_skill = skills / "bare-web-py-design" / "SKILL.md"
     shared_skill.write_text("Custom design skill")
     claude_instructions = root / "CLAUDE.md"
     claude_instructions.write_text("Custom Claude instructions")
@@ -115,7 +115,7 @@ def test_tools_add_preserves_project_configuration_and_is_idempotent(tmp_path):
     assert status == errors.OK
     assert json.loads(out)["tools"] == ["claude", "codex"]
     assert config.read_text() == original.replace("tools = [", 'tools = ["claude", ')
-    assert (root / ".claude" / "skills" / "bare-design" / "SKILL.md").read_text() == "Custom design skill"
+    assert (root / ".claude" / "skills" / "bare-web-py-design" / "SKILL.md").read_text() == "Custom design skill"
     assert claude_instructions.read_text() == "Custom Claude instructions"
     assert (skills / "openspec-propose" / "SKILL.md").is_file()
     for skill in ("openspec-apply-change", "openspec-archive-change", "openspec-sync-specs"):
@@ -213,7 +213,7 @@ def test_design_validates_and_reports_the_plan(about_project):
     assert result["ok"] is True
     assert result["plan"]["levels"] == [{"level": 0, "modules": ["capabilities/greeting"]}]
     assert result["approval"]["approved"] is False
-    assert result["next"] == "bare implement add-about"
+    assert result["next"] == "bare-web-py implement add-about"
 
 
 def test_design_reads_legacy_graphs_and_saves_the_draft_under_app(about_project):
@@ -391,7 +391,7 @@ def test_design_exposes_generated_schema_without_a_project(tmp_path):
 
 
 def test_design_submits_and_serializes_a_target(about_project):
-    from bare.graph import load
+    from bare_web_py.graph import load
 
     graph = about_project / "app/dependencies.draft.json"
     current = about_project / "app/dependencies.json"

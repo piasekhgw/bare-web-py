@@ -3,8 +3,8 @@ import shutil
 import pytest
 from conftest import FakeOpenSpec
 
-from bare import architecture
-from bare import graph as graphs
+from bare_web_py import architecture
+from bare_web_py import graph as graphs
 
 HOME_TEST = "tests/features/home/test_home.py"
 

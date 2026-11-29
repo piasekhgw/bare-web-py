@@ -1,6 +1,6 @@
 """Database settings, read from environment variables (pydantic-settings).
 
-`bare init` rewrites NAME; the local database names derive from it.
+`bare-web-py init` rewrites NAME; the local database names derive from it.
 """
 
 from functools import cache

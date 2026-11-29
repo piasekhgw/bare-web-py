@@ -1,6 +1,6 @@
 import json
 
-from bare import status
+from bare_web_py import status
 
 
 def test_follow_waits_for_a_complete_record_and_notices_a_new_run(tmp_path, monkeypatch):

@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from bare import graph as graphs
-from bare.errors import ValidationError
-from bare.project_generator import TEMPLATE_DIR
+from bare_web_py import graph as graphs
+from bare_web_py.errors import ValidationError
+from bare_web_py.project_generator import TEMPLATE_DIR
 
 TEMPLATE_GRAPH = TEMPLATE_DIR / "app/dependencies.json"
 

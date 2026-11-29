@@ -3,9 +3,9 @@ import subprocess
 
 import pytest
 
-from bare.errors import ToolError, ValidationError
-from bare.openspec import OpenSpec
-from bare.specs import Delta, Requirement, Scenario, Spec, apply, effective
+from bare_web_py.errors import ToolError, ValidationError
+from bare_web_py.openspec import OpenSpec
+from bare_web_py.specs import Delta, Requirement, Scenario, Spec, apply, effective
 
 
 def requirement(name, *scenarios):

@@ -1,7 +1,7 @@
 """Shared test setup: APP_ENV=test, the test database (created and migrated once
 per run) and one rolled-back transaction per test.
 
-TEST_DATABASE_URL selects the test database (`bare implement` gives every
+TEST_DATABASE_URL selects the test database (`bare-web-py implement` gives every
 concurrent task its own); it defaults to the local <project>_test database.
 """
 

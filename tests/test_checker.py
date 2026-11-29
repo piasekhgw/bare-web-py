@@ -5,8 +5,8 @@ import sys
 
 from conftest import FakeOpenSpec
 
-from bare import checker
-from bare import graph as graphs
+from bare_web_py import checker
+from bare_web_py import graph as graphs
 
 
 def test_runs_every_step_of_a_module(project):

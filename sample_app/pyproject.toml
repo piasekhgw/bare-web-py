@@ -20,12 +20,12 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    # The development CLI (`uv run bare design|implement|check`, see AGENTS.md). Never imported at runtime.
-    "bare-py",
+    # The development CLI (`uv run bare-web-py design|implement|check`, see AGENTS.md). Never imported at runtime.
+    "bare-web-py",
     "httpx>=0.28",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
-    # The deterministic checks of `uv run bare check`.
+    # The deterministic checks of `uv run bare-web-py check`.
     "bandit>=1.9",
     "pyright>=1.1.414",
     "pytest-cov>=7.1",
@@ -34,7 +34,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-bare-py = { path = "..", editable = true }
+bare-web-py = { path = "..", editable = true }
 
 [tool.uv]
 # An application, not a library: `uv sync` installs its dependencies only.
@@ -44,11 +44,11 @@ package = false
 # The app `uv run fastapi dev` / `uv run fastapi run` serve.
 entrypoint = "app.main:app"
 
-[tool.bare]
+[tool.bare-web-py]
 tools = ["codex"]
-# The coding agents `bare implement` runs: coder tasks use `runner`,
+# The coding agents `bare-web-py implement` runs: coder tasks use `runner`,
 # the independent audit uses `auditor` (preferably another model). Presets:
-# "claude", "codex", "copilot"; or a name defined under [tool.bare.runners.<name>]
+# "claude", "codex", "copilot"; or a name defined under [tool.bare-web-py.runners.<name>]
 # with `command = ["my-agent", "--prompt", "{prompt}"]`. `timeout` (seconds, default
 # 3600) limits each task.
 runner = "codex"
@@ -67,7 +67,7 @@ asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 
 [tool.coverage.run]
-# `uv run bare check <module>` measures a module's branches with its spec tests only.
+# `uv run bare-web-py check <module>` measures a module's branches with its spec tests only.
 branch = true
 
 [tool.ruff]

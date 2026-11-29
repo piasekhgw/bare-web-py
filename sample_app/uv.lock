@@ -105,7 +105,7 @@ wheels = [
 ]
 
 [[package]]
-name = "bare-py"
+name = "bare-web-py"
 version = "0.1.0"
 source = { editable = ".." }
 dependencies = [
@@ -896,7 +896,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
-    { name = "bare-py" },
+    { name = "bare-web-py" },
     { name = "httpx" },
     { name = "pyright" },
     { name = "pytest" },
@@ -926,7 +926,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", specifier = ">=1.9" },
-    { name = "bare-py", editable = ".." },
+    { name = "bare-web-py", editable = ".." },
     { name = "httpx", specifier = ">=0.28" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.2" },

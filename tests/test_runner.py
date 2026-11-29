@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from bare.errors import ToolError, UsageError
-from bare.graph import DependencyGraph
-from bare.runner import PRESETS, CommandRunner, Task, configured, generate_design, generate_graph, read_result
-from bare.workspace import outside_scope, task_database_url, write_scope
+from bare_web_py.errors import ToolError, UsageError
+from bare_web_py.graph import DependencyGraph
+from bare_web_py.runner import PRESETS, CommandRunner, Task, configured, generate_design, generate_graph, read_result
+from bare_web_py.workspace import outside_scope, task_database_url, write_scope
 
 AGENT = """
 import json, os, pathlib, sys
@@ -62,8 +62,8 @@ def test_command_runner_failures(tmp_path, command, reason):
 
 def test_configured_runners(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\nrunner = "mine"\nauditor = "codex"\ntimeout = 60\n'
-        '[tool.bare.runners.mine]\ncommand = ["my-agent", "{prompt}"]\n'
+        '[tool.bare-web-py]\nrunner = "mine"\nauditor = "codex"\ntimeout = 60\n'
+        '[tool.bare-web-py.runners.mine]\ncommand = ["my-agent", "{prompt}"]\n'
     )
 
     runners = configured(tmp_path)
@@ -73,7 +73,10 @@ def test_configured_runners(tmp_path):
     assert runners.implementer.timeout == 60
 
 
-@pytest.mark.parametrize("config", ['[tool.bare]\nrunner = "unknown"\n', "[tool.bare]\ntimeout = -1\n", "[tool.bare\n"])
+@pytest.mark.parametrize(
+    "config",
+    ['[tool.bare-web-py]\nrunner = "unknown"\n', "[tool.bare-web-py]\ntimeout = -1\n", "[tool.bare-web-py\n"],
+)
 def test_invalid_runner_configuration(tmp_path, config):
     (tmp_path / "pyproject.toml").write_text(config)
 
@@ -83,7 +86,7 @@ def test_invalid_runner_configuration(tmp_path, config):
 
 @pytest.mark.parametrize("name", PRESETS)
 def test_model_override_for_builtin_runners(tmp_path, name):
-    (tmp_path / "pyproject.toml").write_text(f'[tool.bare]\nrunner = "{name}"\n')
+    (tmp_path / "pyproject.toml").write_text(f'[tool.bare-web-py]\nrunner = "{name}"\n')
 
     runners = configured(tmp_path, "test-model")
 
@@ -96,7 +99,7 @@ def test_model_override_for_builtin_runners(tmp_path, name):
 
 def test_runner_override_uses_only_tools_selected_at_init(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\ntools = ["claude", "copilot"]\nrunner = "claude"\nauditor = "claude"\n'
+        '[tool.bare-web-py]\ntools = ["claude", "copilot"]\nrunner = "claude"\nauditor = "claude"\n'
     )
 
     runners = configured(tmp_path, "test-model", "copilot")
@@ -108,7 +111,9 @@ def test_runner_override_uses_only_tools_selected_at_init(tmp_path):
 
 
 def test_configured_auditor_and_designer_must_be_selected_at_init(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[tool.bare]\ntools = ["codex"]\nrunner = "codex"\nauditor = "claude"\n')
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.bare-web-py]\ntools = ["codex"]\nrunner = "codex"\nauditor = "claude"\n'
+    )
 
     with pytest.raises(UsageError, match="agent 'claude' is not enabled"):
         configured(tmp_path)
@@ -117,7 +122,7 @@ def test_configured_auditor_and_designer_must_be_selected_at_init(tmp_path):
 
 
 def test_legacy_projects_use_the_openspec_tool_selection(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.bare-web-py]\nrunner = "copilot"\n')
     marker = tmp_path / ".agents" / "skills" / ".openspec-target"
     marker.parent.mkdir(parents=True)
     marker.write_text("claude own-files\ngithub-copilot\n")
@@ -129,7 +134,7 @@ def test_legacy_projects_use_the_openspec_tool_selection(tmp_path):
 
 
 def test_shared_model_applies_to_distinct_auditor_and_can_be_overridden(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\nauditor = "codex"\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.bare-web-py]\nrunner = "copilot"\nauditor = "codex"\n')
 
     runners = configured(tmp_path, "test-model")
 
@@ -141,7 +146,7 @@ def test_shared_model_applies_to_distinct_auditor_and_can_be_overridden(tmp_path
 
 def test_role_models_resolve_in_priority_order(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\nrunner = "claude"\nmodel = "sonnet"\ncoder_model = "haiku"\n'
+        '[tool.bare-web-py]\nrunner = "claude"\nmodel = "sonnet"\ncoder_model = "haiku"\n'
     )
     defaults = configured(tmp_path)
     assert defaults.for_role("coder").command[:3] == ["claude", "--model", "haiku"]
@@ -154,7 +159,7 @@ def test_role_models_resolve_in_priority_order(tmp_path):
 
 def test_copilot_complete_design_uses_the_configured_designer_model(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\nrunner = "copilot"\nmodel = "sonnet"\ndesigner_model = "opus"\n'
+        '[tool.bare-web-py]\nrunner = "copilot"\nmodel = "sonnet"\ndesigner_model = "opus"\n'
     )
 
     def run(command, *, input, **kwargs):
@@ -169,7 +174,7 @@ def test_copilot_complete_design_uses_the_configured_designer_model(tmp_path, mo
 
 def test_model_override_reports_custom_runner(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.bare]\nrunner = "mine"\n[tool.bare.runners.mine]\ncommand = ["my-agent", "{prompt}"]\n'
+        '[tool.bare-web-py]\nrunner = "mine"\n[tool.bare-web-py.runners.mine]\ncommand = ["my-agent", "{prompt}"]\n'
     )
 
     with pytest.raises(UsageError, match="unavailable for custom runner"):
@@ -183,7 +188,7 @@ def test_presets_take_the_prompt_as_an_argument():
 @pytest.mark.parametrize("designer", ["codex", "claude"])
 @pytest.mark.parametrize("model", [None, "test-model"])
 def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, designer, model):
-    (tmp_path / "pyproject.toml").write_text(f'[tool.bare]\nrunner = "copilot"\ndesigner = "{designer}"\n')
+    (tmp_path / "pyproject.toml").write_text(f'[tool.bare-web-py]\nrunner = "copilot"\ndesigner = "{designer}"\n')
     schema = DependencyGraph.model_json_schema()
     graph = {"features": [], "capabilities": []}
 
@@ -211,7 +216,7 @@ def test_graph_designers_use_the_native_output_schema(tmp_path, monkeypatch, des
 
 
 def test_graph_generation_reports_a_missing_structured_result(tmp_path, monkeypatch):
-    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "claude"\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.bare-web-py]\nrunner = "claude"\n')
     monkeypatch.setattr(
         subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, '{"result":"declined"}', "")
     )
@@ -220,7 +225,7 @@ def test_graph_generation_reports_a_missing_structured_result(tmp_path, monkeypa
 
 
 def test_graph_generation_reports_an_unsupported_designer(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[tool.bare]\nrunner = "copilot"\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.bare-web-py]\nrunner = "copilot"\n')
     with pytest.raises(UsageError, match="unavailable for 'copilot'"):
         generate_graph(tmp_path, "Brief", DependencyGraph.model_json_schema())
 

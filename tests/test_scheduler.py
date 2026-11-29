@@ -4,14 +4,14 @@ import shutil
 import pytest
 from conftest import ABOUT, FakeOpenSpec, approve
 
-from bare.approval import Approvals
-from bare.errors import ApprovalError, ImplementationError, ToolError
-from bare.git import Git
-from bare.graph import load
-from bare.project import Project
-from bare.runner import FakeRunner, Runners
-from bare.scheduler import Implementation
-from bare.status import event_path, snapshot
+from bare_web_py.approval import Approvals
+from bare_web_py.errors import ApprovalError, ImplementationError, ToolError
+from bare_web_py.git import Git
+from bare_web_py.graph import load
+from bare_web_py.project import Project
+from bare_web_py.runner import FakeRunner, Runners
+from bare_web_py.scheduler import Implementation
+from bare_web_py.status import event_path, snapshot
 
 MODULES = ("capabilities/greeting", "features/about")
 
@@ -143,7 +143,7 @@ def test_implements_levels_then_features_and_finalizes(about_project):
         assert "- module tests: passed" in task.prompt
         assert "PostgreSQL upgrade from approved baseline: passed" not in task.prompt
         assert "Run targeted checks" in task.prompt
-        assert "uv run bare check" not in task.prompt
+        assert "uv run bare-web-py check" not in task.prompt
     assert progress[-1] == "Implemented and archived add-about."
     assert '"about"' not in registrations["capabilities/greeting"]
     assert 'developing="about"' in registrations["features/about"]
@@ -362,7 +362,7 @@ def test_audit_rejection_requires_a_failing_test_on_the_rejected_code(about_proj
     assert "trims too much" in retry
     assert "preserve internal whitespace" in retry
     assert "whitespace removed" in retry
-    assert "uv run bare check" not in retry
+    assert "uv run bare-web-py check" not in retry
     assert "#### Scenario: Blank name" in retry
     audit = greeting[3].prompt
     assert "#### Scenario: Blank name" in audit
@@ -700,7 +700,7 @@ def test_a_rerun_resumes_without_redoing_verified_modules(about_project):
         return good(task)
 
     first, _ = implementation(about_project, failing, max_attempts=1)
-    with pytest.raises(ImplementationError, match="rerun `bare implement add-about` to resume"):
+    with pytest.raises(ImplementationError, match="rerun `bare-web-py implement add-about` to resume"):
         first.run("add-about")
     assert not (about_project / "app" / "capabilities" / "greeting" / "__init__.py").exists()
     accepted = about_project / ".bare/runs/add-about/modules/capabilities-greeting"

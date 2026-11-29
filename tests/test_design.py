@@ -3,9 +3,9 @@ import json
 import pytest
 from conftest import FakeOpenSpec, add_change
 
-from bare import design
-from bare.errors import UsageError, ValidationError
-from bare.project import Project
+from bare_web_py import design
+from bare_web_py.errors import UsageError, ValidationError
+from bare_web_py.project import Project
 
 
 def validate(root, change="add-about", issues=None):

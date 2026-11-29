@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from bare.project_generator import Error, ProjectGenerator, template_files
+from bare_web_py.project_generator import Error, ProjectGenerator, template_files
 
 
 def generate(destination: Path, *, name="my_project", bare_path=None) -> None:
@@ -44,15 +44,15 @@ def test_pyproject_uses_released_package_by_default(tmp_path):
     generate(tmp_path / "project")
 
     pyproject = (tmp_path / "project" / "pyproject.toml").read_text()
-    assert '"bare-py' in pyproject
+    assert '"bare-web-py' in pyproject
     assert "[tool.uv.sources]" not in pyproject
 
 
 def test_pyproject_can_point_at_local_checkout(tmp_path):
-    generate(tmp_path / "project", bare_path="../bare-py")
+    generate(tmp_path / "project", bare_path="../bare-web-py")
 
     pyproject = (tmp_path / "project" / "pyproject.toml").read_text()
-    assert '[tool.uv.sources]\nbare-py = { path = "../bare-py", editable = true }\n\n[tool.uv]\n' in pyproject
+    assert '[tool.uv.sources]\nbare-py = { path = "../bare-web-py", editable = true }\n\n[tool.uv]\n' in pyproject
 
 
 @pytest.mark.parametrize("name", ["", "Acme", "1app", "my app", "../evil", "app\n"])

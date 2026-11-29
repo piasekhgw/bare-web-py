@@ -3,11 +3,11 @@ import json
 import pytest
 from conftest import approve
 
-from bare.approval import Approvals, approved_inputs, is_approved_input
-from bare.errors import ApprovalError
-from bare.git import Git
-from bare.project import Project
-from bare.snapshot import fingerprint, manifest
+from bare_web_py.approval import Approvals, approved_inputs, is_approved_input
+from bare_web_py.errors import ApprovalError
+from bare_web_py.git import Git
+from bare_web_py.project import Project
+from bare_web_py.snapshot import fingerprint, manifest
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def test_forged_records_are_rejected(about_project, approvals):
 
 
 def test_missing_approval(approvals):
-    with pytest.raises(ApprovalError, match="a developer must invoke `bare implement add-about`"):
+    with pytest.raises(ApprovalError, match="a developer must invoke `bare-web-py implement add-about`"):
         approvals.verify("add-about")
 
 
