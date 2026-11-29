@@ -15,7 +15,7 @@ from bare.errors import ToolError
 from bare.project import Project, validate_change_id
 
 Event = dict[str, Any]
-METADATA = ("runner", "requested_model", "model", "usage", "model_usage")
+METADATA = ("runner", "requested_model", "model", "reasoning_effort", "usage", "model_usage")
 ROLE_COLORS = {"tester": "36", "coder": "34", "auditor": "35"}
 STATUS_COLORS = {
     "waiting": "2",
@@ -239,7 +239,8 @@ def _task_line(prefix: str, role: str, data: Event, color: bool) -> str:
     line = _status_line(f"{prefix}{role} (attempt {data['attempt']})", data["status"], color)
     metadata = []
     if model := data.get("model"):
-        metadata.append(f"model {detail(model)}")
+        effort = data.get("reasoning_effort")
+        metadata.append(f"model {detail(model)}" + (f" ({detail(effort)})" if effort else ""))
     elif requested := data.get("requested_model"):
         metadata.append(f"requested model {detail(requested)}")
     elif runner := data.get("runner"):

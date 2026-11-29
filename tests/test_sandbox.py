@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import pytest
 from bare.errors import ToolError
 from bare.runner import PRESETS
 from bare.sandbox import PROJECT, Sandbox
+from bare.telemetry import CODEX_SESSION_METADATA, agent_metrics
 from bare.workspace import write_scope
 
 
@@ -27,6 +29,7 @@ def test_sandbox_publishes_only_the_role_output(tmp_path, monkeypatch, role, age
     (workspace / "app/main.py").write_text("shared bootstrap")
     calls = []
     outputs = {}
+    thread_id = "01a222a9-5e3b-7063-89ad-9448a0923ae2"
 
     def run(args, **kwargs):
         calls.append(args[0])
@@ -52,6 +55,13 @@ def test_sandbox_publishes_only_the_role_output(tmp_path, monkeypatch, role, age
             (outputs[f"{PROJECT}/.bare"] / "result.json").write_text('{"status": "done"}')
             for scope in scopes:
                 (outputs[f"{PROJECT}/{scope}"] / "edited.py").write_text("role output")
+            if agent == "codex":
+                event = json.dumps({"type": "thread.started", "thread_id": thread_id})
+                return subprocess.CompletedProcess(args, 0, event + "\n", "")
+        elif args[0] == "exec" and CODEX_SESSION_METADATA in args:
+            assert args[-1] == thread_id
+            event = json.dumps({"type": CODEX_SESSION_METADATA, "model": "gpt-6.2-sol", "reasoning_effort": "medium"})
+            return subprocess.CompletedProcess(args, 0, event + "\n", "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(Sandbox, "_run", staticmethod(run))
@@ -60,11 +70,16 @@ def test_sandbox_publishes_only_the_role_output(tmp_path, monkeypatch, role, age
         "claude": ["claude", "-p", "prompt", "--permission-mode", "acceptEdits"],
         "copilot": ["copilot", "-p", "prompt"],
     }[agent]
-    Sandbox(None).agent(
+    result = Sandbox(None).agent(
         args, workspace, write_scope(role, "features/posts"), module="features/posts", input=None, timeout=30
     )
 
-    assert calls == ["create", "exec", "exec", "exec", "rm"]
+    assert calls == ["create"] + ["exec"] * (4 if agent == "codex" else 3) + ["rm"]
+    if agent == "codex":
+        assert agent_metrics(agent, result.stdout, result.stderr) == {
+            "model": "gpt-6.2-sol",
+            "reasoning_effort": "medium",
+        }
     assert (workspace / ".bare/result.json").is_file()
     for scope in scopes:
         assert (workspace / scope / "edited.py").is_file()

@@ -24,6 +24,8 @@ CODEX_COUNTERS = {
     "output_tokens": "output_tokens",
     "reasoning_output_tokens": "reasoning_tokens",
 }
+CODEX_SESSION_METADATA = "bare.codex_session_metadata"
+CODEX_THREAD_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 CODEX_MODEL = re.compile(r"^model:\s*([^\s]+)[ \t]*$", re.MULTILINE)
 CODEX_TOTAL = re.compile(r"^tokens used\s*\n[ \t]*([0-9][\d,]{0,31})[ \t]*$", re.MULTILINE)
 
@@ -47,6 +49,16 @@ def _records(output: str) -> list[dict[str, Any]]:
     return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
 
+def codex_thread_id(stdout: str) -> str | None:
+    for record in _records(stdout):
+        if record.get("type") != "thread.started":
+            continue
+        thread_id = record.get("thread_id")
+        if isinstance(thread_id, str) and CODEX_THREAD_ID.fullmatch(thread_id):
+            return thread_id
+    return None
+
+
 def _count(value: Any) -> bool:
     return type(value) is int and value >= 0
 
@@ -57,6 +69,13 @@ def agent_metrics(agent: str, stdout: str, stderr: str) -> dict[str, Any]:
         if models := CODEX_MODEL.findall(stderr):
             metrics["model"] = models[0]
         for event in _records(stdout):
+            if event.get("type") == CODEX_SESSION_METADATA:
+                model = event.get("model")
+                if isinstance(model, str) and re.fullmatch(r"[\w./:+-]{1,128}", model):
+                    metrics["model"] = model
+                    effort = event.get("reasoning_effort")
+                    if isinstance(effort, str) and re.fullmatch(r"[a-z][a-z_-]{0,31}", effort):
+                        metrics["reasoning_effort"] = effort
             usage = event.get("usage")
             if event.get("type") == "turn.completed" and isinstance(usage, dict):
                 counters = {

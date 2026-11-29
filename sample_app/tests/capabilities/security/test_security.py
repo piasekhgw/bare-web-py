@@ -1,24 +1,12 @@
-from typing import Annotated, Any
-
 import httpx
 import pytest
-from fastapi import Body, Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.capabilities.security import CurrentAccountId, csrf_token, require_csrf
+from app.capabilities.security import csrf_token, require_csrf
 
 app = FastAPI()
 app.add_middleware(SessionMiddleware, secret_key="test-secret-" * 6)
-
-
-@app.post("/session")
-async def set_session(request: Request, values: Annotated[dict[str, Any], Body()]) -> None:
-    request.session.update(values)
-
-
-@app.get("/account")
-async def account(account_id: CurrentAccountId) -> int | None:
-    return account_id
 
 
 @app.get("/token")
@@ -35,22 +23,6 @@ async def protected() -> str:
 async def session_client():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         yield client
-
-
-@pytest.mark.spec("Current account", "A signed-in session")
-async def test_signed_in_session(session_client):
-    await session_client.post("/session", json={"account_id": 7})
-
-    assert (await session_client.get("/account")).json() == 7
-
-
-@pytest.mark.spec("Current account", "An anonymous session")
-async def test_anonymous_session(session_client):
-    assert (await session_client.get("/account")).json() is None
-
-    await session_client.post("/session", json={"account_id": "7"})
-
-    assert (await session_client.get("/account")).json() is None
 
 
 @pytest.mark.spec("CSRF token", "One token per session")
@@ -101,5 +73,25 @@ async def test_missing_or_wrong_token(session_client):
 @pytest.mark.spec("CSRF verification", "A session without a token")
 async def test_session_without_token(session_client):
     response = await session_client.post("/protected", headers={"X-CSRF-Token": "anything"})
+
+    assert response.status_code == 403
+
+
+@pytest.mark.spec("CSRF verification", "Non-ASCII token")
+async def test_non_ascii_form_token(session_client):
+    await session_client.get("/token")
+
+    response = await session_client.post("/protected", data={"_csrf": "ż"})
+
+    assert response.status_code == 403
+
+
+@pytest.mark.spec("CSRF verification", "Non-ASCII token")
+async def test_non_ascii_header_overrides_valid_form_token(session_client):
+    token = (await session_client.get("/token")).json()
+
+    response = await session_client.post(
+        "/protected", headers={b"X-CSRF-Token": b"\xe9"}, data={"_csrf": token}
+    )
 
     assert response.status_code == 403

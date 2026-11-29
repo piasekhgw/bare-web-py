@@ -4,6 +4,7 @@ the static files."""
 import re
 import sys
 import time
+from urllib.parse import unquote_plus
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -27,7 +28,7 @@ SECURITY_HEADERS = {
 # Query parameters masked in the request log: every name containing one of
 # these words (key also covers api_key, token covers access_token, ...).
 FILTERED_PARAMS = ("key", "token", "code", "password", "passwd", "secret", "signature", "otp", "session")
-FILTERED_PARAM_PATTERN = re.compile(rf"""([?&][^=&\s"]*(?:{"|".join(FILTERED_PARAMS)})[^=&\s"]*=)[^&\s"]*""", re.I)
+FILTERED_PARAM_PATTERN = re.compile("|".join(FILTERED_PARAMS), re.IGNORECASE)
 
 
 class SecurityHeadersMiddleware:
@@ -55,9 +56,14 @@ def request_log_line(scope: Scope, status: int | None, duration: float) -> str:
     """Method, path, query string (secret values masked), status and duration;
     never the client address or a request body."""
     query = scope["query_string"].decode("latin-1")
-    target = scope["path"] + (f"?{query}" if query else "")
-    line = f'"{scope["method"]} {target} HTTP/{scope["http_version"]}" {status or "-"} {duration:.4f}'
-    return FILTERED_PARAM_PATTERN.sub(r"\1[FILTERED]", line)
+    fields = query.split("&")
+    for index, field in enumerate(fields):
+        name, separator, _ = field.partition("=")
+        # Decode the name for matching while preserving the original URL spelling in the log.
+        if separator and FILTERED_PARAM_PATTERN.search(unquote_plus(name)):
+            fields[index] = f"{name}=[FILTERED]"
+    target = scope["path"] + ("?" + "&".join(fields) if query else "")
+    return f'"{scope["method"]} {target} HTTP/{scope["http_version"]}" {status or "-"} {duration:.4f}'
 
 
 class RequestLogMiddleware:

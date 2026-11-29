@@ -23,6 +23,16 @@ def test_masks_secret_query_values():
     assert "?key=[FILTERED]&next=/orders&access_token=[FILTERED] HTTP/1.1" in line
 
 
+def test_masks_secret_values_when_query_names_are_encoded():
+    query = "%74oken=reset-value&next=%2Forders%3Fsort%3Dnew&access%5fTO%4bEN=who%26knows"
+    line = request_log_line(scope("/reset-password", query), 200, 0.001)
+
+    assert line == (
+        '"GET /reset-password?%74oken=[FILTERED]&next=%2Forders%3Fsort%3Dnew'
+        '&access%5fTO%4bEN=[FILTERED] HTTP/1.1" 200 0.0010'
+    )
+
+
 def test_keeps_other_query_values():
     line = request_log_line(scope("/orders", "checkout=success"), 200, 0.001)
 

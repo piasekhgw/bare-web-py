@@ -48,6 +48,7 @@ def test_status_preserves_task_telemetry_and_colors_only_the_text(tmp_path):
         runner="claude",
         requested_model="sonnet",
         model="claude-sonnet",
+        reasoning_effort="medium",
         usage={"input_tokens": 1200, "output_tokens": 80},
     )
     state = status.snapshot(path, "add-about")
@@ -56,7 +57,8 @@ def test_status_preserves_task_telemetry_and_colors_only_the_text(tmp_path):
     assert task["model"] == "claude-sonnet"
     plain = "\n".join(status.render_snapshot(state))
     colored = "\n".join(status.render_snapshot(state, color=True))
-    assert "model claude-sonnet; tokens 1,200 in, 80 out" in plain
+    assert task["reasoning_effort"] == "medium"
+    assert "model claude-sonnet (medium); tokens 1,200 in, 80 out" in plain
     assert "\x1b[" not in plain
     assert "\x1b[35mauditor" in colored
     assert "\x1b[32maccepted" in colored

@@ -1,5 +1,4 @@
-"""Capability `security`: the current account of the signed cookie session and
-CSRF protection for HTML forms (one random token per session).
+"""Capability `security`: CSRF protection for HTML forms (one token per session).
 
 Forms send the token in a hidden `_csrf` field, htmx requests may send it in
 the X-CSRF-Token header:
@@ -13,25 +12,14 @@ use cookies for authentication and so need no CSRF token.
 """
 
 import secrets
-from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import HTTPException, Request
 
-__all__ = ["CurrentAccountId", "csrf_token", "current_account_id", "require_csrf"]
+__all__ = ["csrf_token", "require_csrf"]
 
 CSRF_SESSION_KEY = "_csrf"
 CSRF_FIELD = "_csrf"
 CSRF_HEADER = "x-csrf-token"
-ACCOUNT_SESSION_KEY = "account_id"
-
-
-async def current_account_id(request: Request) -> int | None:
-    """The id of the signed-in account, or None."""
-    account_id = request.session.get(ACCOUNT_SESSION_KEY)
-    return account_id if isinstance(account_id, int) else None
-
-
-CurrentAccountId = Annotated[int | None, Depends(current_account_id)]
 
 
 def csrf_token(request: Request) -> str:
@@ -47,5 +35,10 @@ async def require_csrf(request: Request) -> None:
     sent = request.headers.get(CSRF_HEADER)
     if sent is None:
         sent = (await request.form()).get(CSRF_FIELD)
-    if not (isinstance(expected, str) and isinstance(sent, str) and secrets.compare_digest(sent, expected)):
+    if not (
+        isinstance(expected, str)
+        and isinstance(sent, str)
+        and sent.isascii()
+        and secrets.compare_digest(sent, expected)
+    ):
         raise HTTPException(status_code=403)

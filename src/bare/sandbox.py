@@ -10,6 +10,7 @@ from bare import snapshot
 from bare.containers import PROJECT
 from bare.errors import ToolError
 from bare.openspec import REQUIRED_VERSION
+from bare.telemetry import CODEX_SESSION_METADATA, codex_thread_id
 from bare.workspace import task_database_url
 
 BOOTSTRAP_TIMEOUT = 900
@@ -43,6 +44,33 @@ for path do
     touch "$path/.bare-mount-probe"
     rm "$path/.bare-mount-probe"
 done
+"""
+# The exec JSONL has token counters and a thread ID. The matching session file
+# holds the resolved model. Copy only those metadata fields out of the sandbox.
+CODEX_SESSION = """\
+import json
+import os
+import sys
+from pathlib import Path
+
+event_type, thread_id = sys.argv[1:]
+codex_root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+metadata = {}
+for path in (codex_root / "sessions").rglob(f"rollout-*-{thread_id}.jsonl"):
+    with path.open(encoding="utf-8", errors="replace") as session:
+        for line in session:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("type") != "turn_context":
+                continue
+            context = record.get("payload")
+            if isinstance(context, dict) and isinstance(context.get("model"), str):
+                metadata = {"type": event_type, "model": context["model"], "reasoning_effort": context.get("effort")}
+    break
+if metadata:
+    print(json.dumps(metadata))
 """
 BOOTSTRAP = """\
 if ! command -v uv >/dev/null; then
@@ -126,6 +154,8 @@ class Sandbox:
                 result = self._execute(
                     name, self._agent_command(command), env={**env, "UV_NO_SYNC": "1"}, input=input, timeout=timeout
                 )
+                if agent == "codex":
+                    self._read_codex_session(name, result)
             finally:
                 self._required(["rm", "--force", name], timeout=90)
             if result.returncode == 0:
@@ -143,6 +173,18 @@ class Sandbox:
                 if any(error in output for error in errors):
                     raise ToolError(f"{label} authentication required. {instructions} Then rerun `bare implement`.")
             return result
+
+    def _read_codex_session(self, name: str, result: subprocess.CompletedProcess[str]) -> None:
+        if (thread_id := codex_thread_id(result.stdout)) is None:
+            return
+        try:
+            metadata = self._execute(
+                name, ["/tmp/bare-venv/bin/python", "-c", CODEX_SESSION, CODEX_SESSION_METADATA, thread_id], timeout=10
+            )
+        except (subprocess.TimeoutExpired, ToolError):
+            return
+        if metadata.returncode == 0 and metadata.stdout.strip():
+            result.stdout += "\n" + metadata.stdout
 
     def _mounts(self, root: Path, cwd: Path, scopes: tuple[str, ...]) -> list[str]:
         scratch = root / "scratch"
