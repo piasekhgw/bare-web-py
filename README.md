@@ -20,7 +20,7 @@ Follow one request through the sample. FastAPI dispatches `GET /` to the `home` 
 
 For example, a change touching two independent capabilities, `database` and `mail`, can build both at level 0. An `accounts` capability using both follows at level 1. Features such as `signup` and `profile` can then be implemented concurrently. The repo includes a smaller runnable test fixture in which a new `greeting` capability precedes the `about` feature. [Example change](tests/fixtures/add-about)
 
-Each coder gets a fresh Docker Sandbox with write access to its module and tests. The sandbox currently also exposes unrelated modules read-only. After import checks and spec-linked pytest tests pass, a separate read-only auditor reviews the code and assertions against the approved scenarios. Verification runs in Docker with isolated PostgreSQL databases. Bare publishes the files and promotes the draft graph after whole-project checks and OpenSpec archival succeed.
+Each coder gets a fresh Docker Sandbox with write access to its module and tests. Both coder and auditor receive only the assigned module and its direct and transitive capability dependencies from the module tree, alongside shared bootstrap, fixtures, and approved inputs. For example, a task for `home` sees `ui`; the sandbox omits `database`, `mail`, and `security`. Dependencies are read-only. Integration checks run separately on the complete candidate. After import checks and spec-linked pytest tests pass, a separate read-only auditor reviews the code and assertions against the approved scenarios. Verification runs in Docker with isolated PostgreSQL databases. Bare publishes the files and promotes the draft graph after whole-project checks and OpenSpec archival succeed.
 
 ## Try it locally
 

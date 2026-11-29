@@ -25,6 +25,9 @@ Follow AGENTS.md. Use the supplied requirement deltas and findings as the contra
 Do not read other spec files. Report needs_design if a material decision is missing. Approved inputs are read-only.
 Never run `openspec apply`, `openspec archive` or `bare implement`.
 Use `uv run` with the project's `pyproject.toml` and `uv.lock`.
+Only your module and its declared dependency tree are present. Shared fixtures may require omitted modules.
+For focused tests that need no shared fixtures, use pytest --noconftest if fixture imports are unavailable.
+The scheduler runs integration checks on the complete candidate.
 Write the task result to `.bare/result.json`.
 """
 

@@ -27,7 +27,7 @@ from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project, validate_change_
 from bare.runner import CommandRunner, Runners, Task, TaskResult
 from bare.sandbox import Sandbox
 from bare.status import Event, Journal, detail, event_path, render_event
-from bare.workspace import outside_scope, slug, task_database_url, write_scope
+from bare.workspace import outside_scope, slug, task_database_url, visible_files, write_scope
 
 DONE = "done"
 MAX_FEEDBACK = 6000
@@ -425,7 +425,6 @@ class Implementation:
     def _module_tasks(
         self, design: Design, context: prompts.ModuleContext, base: Path, workspace: Path, previous_failure: str | None
     ) -> Outcome:
-        change = context.change
         module = context.module
         audit_base = base
         original_files = _module_files(workspace, module)
@@ -456,7 +455,7 @@ class Implementation:
                         names=coder_scope,
                         previous_failure=previous_failure,
                     )
-                    result, problem = self._task(workspace, change, "coder", module, prompt, attempt)
+                    result, problem = self._task(workspace, design, "coder", module, prompt, attempt)
                     self._finish_task(module, "coder", attempt, result, problem)
                     if problem:
                         feedback = problem
@@ -507,7 +506,7 @@ class Implementation:
                             impact=impact,
                             prior_findings=findings,
                         )
-                        result, problem = self._task(workspace, change, "auditor", module, prompt, audit_attempt)
+                        result, problem = self._task(workspace, design, "auditor", module, prompt, audit_attempt)
                         if problem:
                             self._finish_task(module, "auditor", audit_attempt, result, problem)
                             audit_feedback = problem
@@ -721,12 +720,20 @@ class Implementation:
         return None
 
     def _task(
-        self, workspace: Path, change: str, role: str, module: Module, prompt: str, attempt: int
+        self, workspace: Path, design: Design, role: str, module: Module, prompt: str, attempt: int
     ) -> tuple[TaskResult, str | None]:
         fields = self._task_fields(module, role, attempt)
         self._emit("task_started", **fields, status="running")
         try:
-            return self._execute_task(workspace, change, role, module, prompt, attempt)
+            # Keep a complete candidate for central checks. Only the filtered copy reaches a runner.
+            files = visible_files(snapshot.manifest(workspace), design.target, module.id)
+            with TemporaryDirectory(dir=workspace.parent, prefix="agent-") as directory:
+                projected = Path(directory)
+                snapshot.copy(workspace, projected, files)
+                result, problem = self._execute_task(projected, design.change_id, role, module, prompt, attempt)
+                if problem is None:
+                    snapshot.replace_subtrees(projected, workspace, write_scope(role, module.id))
+                return result, problem
         except Exception as error:
             self._emit("task_finished", **fields, status="failed", detail=detail(str(error)))
             raise
@@ -776,24 +783,16 @@ class Implementation:
             env=env,
             execute=execute if self.docker is not None else None,
         )
-        with TemporaryDirectory(dir=workspace.parent, prefix="rollback-") as directory:
-            original = Path(directory)
-            snapshot.copy(workspace, original, before)
-            result = runner.run(task)
-            self._log_path(change, module.id, f"{role}-{attempt}").write_text(
-                f"{prompt}\n\n--- result ---\n{json.dumps(result.data, indent=2)}"
-                f"\n\n--- output ---\n{result.output}\n\n--- model usage ---\n{json.dumps(result.metrics, indent=2)}"
-            )
-            violations = outside_scope(snapshot.changes(before, snapshot.manifest(workspace)), scopes)
-            if violations or not result.ok:
-                shutil.rmtree(workspace)
-                snapshot.copy(original, workspace, before)
-                if violations:
-                    return (
-                        result,
-                        f"The {role} changed files outside its write scope (discarded): {', '.join(violations)}",
-                    )
-                return result, f"The {role} task failed: {result.data.get('reason', '')}\n{result.output[-2000:]}"
+        result = runner.run(task)
+        self._log_path(change, module.id, f"{role}-{attempt}").write_text(
+            f"{prompt}\n\n--- result ---\n{json.dumps(result.data, indent=2)}"
+            f"\n\n--- output ---\n{result.output}\n\n--- model usage ---\n{json.dumps(result.metrics, indent=2)}"
+        )
+        violations = outside_scope(snapshot.changes(before, snapshot.manifest(workspace)), scopes)
+        if violations:
+            return result, f"The {role} changed files outside its write scope (discarded): {', '.join(violations)}"
+        if not result.ok:
+            return result, f"The {role} task failed: {result.data.get('reason', '')}\n{result.output[-2000:]}"
         return result, None
 
     @staticmethod

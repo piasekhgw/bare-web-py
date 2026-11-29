@@ -54,7 +54,7 @@ Use a small interchangeable agent-runner interface and fake runner for tests. Th
 - Codex: run `sbx secret set openai --oauth`.
 - Copilot: run `gh auth login`, then `sbx secret set github --command 'gh auth token'`.
 
-Give each agent task a fresh sandbox and a projected workspace. Mount application code, shared bootstrap, tests, approved inputs, `pyproject.toml` and `uv.lock` read-only. Mount only the assigned code and test directories for a coder and the result directory for each role read-write. Keep the checkout and host authentication directories outside worker mounts. Verify write scopes centrally before accepting edits. Agents may install tools in their sandbox, and developers decide changes to project dependencies.
+Give each agent task a fresh sandbox and a projected workspace. Project module code and tests using the assigned module and its transitive closure of declared capability dependencies. Keep unrelated module trees outside the sandbox. Mount dependencies, shared bootstrap, shared fixtures, approved inputs, `pyproject.toml` and `uv.lock` read-only. Mount only the assigned code and test directories for a coder and the result directory for each role read-write. Keep the checkout and host authentication directories outside worker mounts. Verify write scopes centrally before accepting edits. Agents may install tools in their sandbox, and developers decide changes to project dependencies.
 
 Run deterministic checks and their isolated databases in Docker, using an environment prepared from `uv.lock`. Custom runner commands also use Docker. Set `[tool.bare].docker_image` to use a prebuilt Docker image for checks and custom runners. Prepare or refresh `uv.lock` before starting implementation.
 

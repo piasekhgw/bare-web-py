@@ -79,17 +79,36 @@ def test_implements_levels_then_features_and_finalizes(about_project):
     fixtures.write_text(
         fixtures.read_text() + '\n\n@pytest.fixture(name="project_fixture")\ndef custom_fixture():\n    return 42\n'
     )
+    graph_path = Project(about_project).draft_graph_path
+    graph = load(graph_path)
+    greeting = graph.modules["capabilities/greeting"]
+    greeting.dependencies.append("security")
+    graph_path.write_text(graph.dumps())
     approve(about_project)
     draft = (about_project / "app/dependencies.draft.json").read_bytes()
     openspec = FakeOpenSpec(about_project)
-    commands = Commands()
+
+    class FullProjectChecks(Commands):
+        def __call__(self, command, cwd, env):
+            assert (cwd / "app/features/home").is_dir()
+            assert (cwd / "app/capabilities/database").is_dir()
+            return super().__call__(command, cwd, env)
+
+    commands = FullProjectChecks()
     progress = []
     registrations = {}
 
     def handle(task):
         registrations.setdefault(task.module, (task.workdir / "app" / "entrypoints.py").read_text())
-        assert (task.workdir / "app" / "features" / "home").is_dir()
-        assert (task.workdir / "tests" / "features" / "home").is_dir()
+        for tree in ("app", "tests"):
+            root = task.workdir / tree
+            assert not (root / "features/home").exists()
+            assert not (root / "capabilities/mail").exists()
+            assert not (root / "capabilities/database").exists()
+            assert (root / "capabilities/security").is_dir()  # Transitive for about.
+            assert (root / "capabilities/ui").is_dir() == (task.module == "features/about")
+            if task.module == "features/about":
+                assert (root / "capabilities/greeting").is_dir()
         assert progress[-1] == f"  {task.module} / {task.role} (attempt 1): running"
         if task.role == "auditor":
             diff = (task.workdir / ".bare-audit.diff").read_text()
