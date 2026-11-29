@@ -1,17 +1,26 @@
 # bare-py
 
-`bare-py` is a development CLI for building modular FastAPI applications from specifications. Coding agents design and implement changes. Python enforces architecture, execution order, and verification. The generated code is editable and runs independently of `bare-py`.
+`bare-py` is a development CLI for building modular FastAPI applications with coding agents. A change has two phases, **design** and **implement**. The design produces a dependency graph that Python uses to parallelize implementation and check the resulting code. The application ships as ordinary Python source and runs independently of the CLI.
 
-## Two phases
+## How a generated application fits together
 
-1. **Design.** Define public contracts and acceptance scenarios in OpenSpec and save the target dependency graph in `app/dependencies.draft.json`. Pydantic validates its structure, and `graphlib.TopologicalSorter` checks for cycles and orders the modules. Features depend on capabilities, which expose a public API through `__all__`.
-2. **Implement.** An explicit `bare implement <change-id>` records human approval of the design and file snapshot. The scheduler runs affected capabilities in parallel within each topological level and checks that level before advancing. Affected features run in parallel after the capabilities are ready. For example, `database` and `mailer` run together at level 0, then `accounts` uses both at level 1, then the `signup` and `profile` features run together.
+| Module | Responsibility | Example from the sample app |
+| --- | --- | --- |
+| **Feature** | Owns an independently triggered behavior. It exposes one or more entrypoints and can depend on capabilities. | `features/home` owns `GET /` and the view that renders the home page. |
+| **Capability** | Exposes a reusable Python API to features or other capabilities. Its package declares public symbols in `__all__`. | `capabilities/ui` exports layout and form components. `capabilities/database` owns the SQLAlchemy models and Alembic migrations. |
 
-Each coder gets a fresh Docker Sandbox with write access limited to its module and tests. Dependencies and shared files are read-only. Bare checks import boundaries and runs spec-linked pytest tests in Docker with isolated PostgreSQL databases. A separate read-only auditor reviews the code and assertions against approved scenarios. Bare generates the feature registry, verifies the whole project, then archives the OpenSpec change and promotes the draft graph.
+An **entrypoint** is how work starts. A feature exports FastAPI routers from `routes/` for HTTP requests, webhooks, or WebSocket connections. It can also export scheduled jobs from `scheduled_jobs/`. A background job queued by a handler stays internal to its owning module. Bare generates the central registry from the features, so adding a route leaves registration to the CLI. [Sample registry](sample_app/app/entrypoints.py)
 
-## Python from routes to views
+Follow one request through the sample. FastAPI dispatches `GET /` to the `home` router. Its handler calls `home_page()`, a Python function that composes htpy elements with `ui.layout` and `ui.card`. That import explains the edge `home → ui` in the graph. Views can be composed, type-checked, and tested alongside handlers. HTMX provides browser interactions without handwritten JavaScript, and Tailwind supplies the CSS. [Route](sample_app/app/features/home/routes/pages.py) · [View](sample_app/app/features/home/views/home.py) · [Graph](sample_app/app/dependencies.json)
 
-FastAPI routes render HTML using composable [htpy views written in Python](sample_app/app/features/home/views/home.py). You can import and test the views with pytest. HTMX handles browser interactivity without application-authored JavaScript. The template uses Tailwind for styling and async SQLAlchemy, PostgreSQL, and Alembic for persistence.
+## From specification to verified code
+
+1. **Design.** The designer writes public contracts and acceptance scenarios in OpenSpec and proposes a complete target graph. Pydantic validates the graph, and Python’s `graphlib.TopologicalSorter` detects cycles and orders dependencies. Cross-module imports are limited to public exports of directly declared capabilities. This keeps features independent and makes the boundaries checkable in code.
+2. **Implement.** The developer approves the specs, graph, and file snapshot by invoking `bare implement <change-id>`. The scheduler runs affected capabilities in parallel within each level. Each level must pass its checks before the next starts. Affected features then run in parallel, and unchanged transitive dependents are rechecked.
+
+For example, a change touching two independent capabilities, `database` and `mail`, can build both at level 0. An `accounts` capability using both follows at level 1. Features such as `signup` and `profile` can then be implemented concurrently. The repo includes a smaller runnable test fixture in which a new `greeting` capability precedes the `about` feature. [Example change](tests/fixtures/add-about)
+
+Each coder gets a fresh Docker Sandbox with write access to its module and tests. The sandbox currently also exposes unrelated modules read-only. After import checks and spec-linked pytest tests pass, a separate read-only auditor reviews the code and assertions against the approved scenarios. Verification runs in Docker with isolated PostgreSQL databases. Bare publishes the files and promotes the draft graph after whole-project checks and OpenSpec archival succeed.
 
 ## Try it locally
 
@@ -42,7 +51,6 @@ Review the plan and OpenSpec artifacts, then run `uv run bare implement add-abou
 
 - PyPI publication is pending. Run the CLI from this checkout with Python 3.12+ and generated apps with Python 3.15+.
 - Projects keep one draft graph per branch. Contract changes go back through design and require renewed approval.
-- The sandbox still exposes unrelated modules read-only. Restricting module visibility to the assigned module and its dependency tree is planned.
 - Implementation supports Codex, Claude Code, and GitHub Copilot. Native schema-constrained graph generation (`bare design --generate`) supports Codex and Claude Code.
 
 Run `uv run pytest` for the CLI and scheduler suite with fake agent runners. Use `uv run scripts/sample_app.py test` with local PostgreSQL for application tests and `uv run scripts/zap.py` for the Docker-based OWASP ZAP baseline.
