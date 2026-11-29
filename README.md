@@ -35,13 +35,6 @@ createdb -h localhost sample_app_development
 uv run --locked alembic upgrade head
 mkdir -p static
 uv run --locked tailwindcss -i app/capabilities/ui/app.css -o static/app.css
-```
-
-If the database already exists, continue with the migration. For a different PostgreSQL host or role, set `DATABASE_URL` to a `postgresql+psycopg://user:password@host:5432/dbname` URL before running Alembic and FastAPI. Tailwind downloads its standalone binary on first use.
-
-Start the server from `sample_app/`.
-
-```sh
 uv run --locked fastapi dev
 ```
 
