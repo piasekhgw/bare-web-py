@@ -1,0 +1,61 @@
+{
+  "capabilities": [
+    {
+      "name": "database",
+      "dependencies": []
+    },
+    {
+      "name": "mail",
+      "dependencies": []
+    },
+    {
+      "name": "security",
+      "dependencies": []
+    },
+    {
+      "name": "ui",
+      "dependencies": []
+    },
+    {
+      "name": "auth_session",
+      "dependencies": [
+        "database"
+      ]
+    }
+  ],
+  "features": [
+    {
+      "name": "home",
+      "dependencies": [
+        "ui"
+      ]
+    },
+    {
+      "name": "accounts",
+      "dependencies": [
+        "auth_session",
+        "database",
+        "mail",
+        "security",
+        "ui"
+      ]
+    },
+    {
+      "name": "posts",
+      "dependencies": [
+        "auth_session",
+        "database",
+        "security",
+        "ui"
+      ]
+    },
+    {
+      "name": "profile",
+      "dependencies": [
+        "auth_session",
+        "database",
+        "ui"
+      ]
+    }
+  ]
+}
