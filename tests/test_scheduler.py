@@ -432,9 +432,10 @@ def test_accepted_delta_returns_only_when_auditor_requests_recheck(about_project
             tests.write_text(tests.read_text() + "\n# Updated assertion\n")
             return {"status": "done"}
         diff = (task.workdir / ".bare-audit.diff").read_text()
-        assert "+# Updated assertion" in diff
         assert "+def test_output_type" not in diff
         if step == 4:
+            assert "+# Updated assertion" in diff
+            assert "Previously reviewed changes relevant to rechecks:" not in diff
             assert "### Requirement: Output type" not in task.prompt
             assert "Previously accepted requirement names: Output type" in task.prompt
             return {
@@ -449,7 +450,12 @@ def test_accepted_delta_returns_only_when_auditor_requests_recheck(about_project
             }
         assert "### Requirement: Output type" in task.prompt
         assert "### Requirement: Greeting text" not in task.prompt
+        assert "Previously accepted requirement names: Greeting text" in task.prompt
         assert "The repair affects the shared test setup." in task.prompt
+        assert "Files changed in the latest diff (code and tests):\n(none)" in task.prompt
+        latest, _, context = diff.partition("Previously reviewed changes relevant to rechecks:")
+        assert latest.strip() == "Latest diff:\n(no new code or test changes)"
+        assert "+# Updated assertion" in context
         return good(task)
 
     implement, _ = implementation(about_project, handle)

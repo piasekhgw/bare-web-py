@@ -100,7 +100,7 @@ def _audit_diff(base: Path, candidate: Path, changed: list[str]) -> str:
             except UnicodeDecodeError:
                 pass
         sections.append(f"Changed: {name} (inspect file or metadata)")
-    return "\n".join(sections) + "\n"
+    return "\n".join(sections)
 
 
 class Implementation:
@@ -484,11 +484,9 @@ class Implementation:
                 required = {pair for pair in required_scenarios if pair[0] in pending}
                 patch = workspace / prompts.AUDIT_DIFF
                 candidate_diff = _audit_diff(audit_base, workspace, changed_files)
-                audit_diff = (
-                    f"Diff associated with requested rechecks:\n{impact_diff}\nLatest diff:\n{candidate_diff}"
-                    if impact_diff
-                    else candidate_diff
-                )
+                audit_diff = f"Latest diff:\n{candidate_diff or '(no new code or test changes)'}\n"
+                if impact_diff:
+                    audit_diff += f"\nPreviously reviewed changes relevant to rechecks:\n{impact_diff}\n"
                 patch.write_text(audit_diff, encoding="utf-8")
                 try:
                     audit_feedback = None
@@ -547,13 +545,14 @@ class Implementation:
                 pending = coder_scope | recheck_names
                 accepted.difference_update(pending)
                 impact = recheck
-                impact_diff = candidate_diff if recheck and findings else ""
+                impact_diff = (candidate_diff or impact_diff) if recheck else ""
                 feedback = None
-                if findings:
+                if audit_base != last_audited or changed_files:
                     shutil.rmtree(last_audited, ignore_errors=True)
                     snapshot.copy(workspace, last_audited, snapshot.manifest(workspace))
                     audit_base = last_audited
                     original_files = current_files
+                if findings:
                     passed_checks = None
         detail = (
             feedback

@@ -97,12 +97,13 @@ AUDITOR = """\
 The scheduler ran these checks on this candidate:
 {checks}
 
-1. Review the code and test diff in `{diff}` against the supplied deltas. On retries the diff starts
-   at the previous audited candidate. Report met, not_met or
-   no_evidence for every listed scenario, even when rejecting. Review all supplied delta operations.
-   Verify test assertions and use passed checks when they establish the behavior.
-2. Report any observable behavior introduced by the diff outside the approved change. Private
-   implementation choices are allowed where they preserve approved behavior.
+1. Review the latest code and test diff in `{diff}` against the supplied deltas. After a valid audit
+   the next diff starts at that candidate. Report met, not_met or no_evidence for every listed scenario,
+   even when rejecting. Review all supplied delta operations and verify the test assertions.
+2. Check the latest diff for observable behavior outside the approved change. During a recheck, use
+   the separately marked previously reviewed changes to evaluate their impact on the named requirements.
+   Report any violation you find against the affected approved requirement. Keep prior acceptances
+   for behavior outside the requested rechecks.
 3. If the diff could affect a previously accepted requirement listed by name, request its recheck
    with an object containing "requirement" (the exact name), "location" (file and line), and
    "reason" (the possible impact). Use each supplied name at most once. If none need a recheck,
@@ -290,7 +291,7 @@ def auditor(
             diff=AUDIT_DIFF,
             result=RESULT_FILE,
         )
-        + "\nFiles changed in this candidate (code and tests):\n"
+        + "\nFiles changed in the latest diff (code and tests):\n"
         + ("\n".join(f"- {path}" for path in changed_files) or "(none)")
         + "\n"
         + (
