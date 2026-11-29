@@ -679,6 +679,123 @@ def test_a_rerun_resumes_without_redoing_verified_modules(about_project):
     assert resumed["modules"]["capabilities/greeting"] == {"status": "done", "tasks": {}}
 
 
+
+@pytest.mark.parametrize(
+    ("edit", "reuse_greeting", "keep_feedback"),
+    [
+        ("feature spec", True, False),
+        ("design rationale", True, True),
+        ("capability spec", False, False),
+        ("dependency graph", False, False),
+        ("shared fixtures", False, False),
+        ("saved output", False, False),
+    ],
+)
+def test_reapproval_reuses_only_compatible_modules(about_project, edit, reuse_greeting, keep_feedback):
+    approve(about_project)
+
+    def failing(task):
+        if task.module == "features/about" and task.role == "auditor":
+            return {
+                "verdict": "rejected",
+                "requirements": audit_results(task, {("About page", "Greeting"): "no_evidence"}),
+                "findings": [
+                    {
+                        "id": "F1",
+                        "kind": "test_defect",
+                        "requirement": "About page",
+                        "scenario": "Greeting",
+                        "location": "tests/features/about/test_about.py:5",
+                        "message": "assert the entire greeting",
+                        "expected": "an exact greeting assertion",
+                        "observed": "a partial greeting assertion",
+                    }
+                ],
+            }
+        return good(task)
+
+    first, _ = implementation(about_project, failing, max_attempts=1)
+    with pytest.raises(ImplementationError):
+        first.run("add-about")
+
+    project = Project(about_project)
+    change = project.change_dir("add-about")
+    rationale = change / "design.md"
+    rationale.write_text(rationale.read_text() + "\nClarify the design rationale.\n")
+    if edit.endswith(" spec"):
+        module = "features/about" if edit == "feature spec" else "capabilities/greeting"
+        spec = change / "specs" / module / "spec.md"
+        spec.write_text(spec.read_text().replace("SHALL", "MUST"))
+    elif edit == "dependency graph":
+        draft = project.draft_graph_path
+        graph = json.loads(draft.read_text())
+        greeting = next(capability for capability in graph["capabilities"] if capability["name"] == "greeting")
+        greeting["dependencies"] = ["ui"]
+        draft.write_text(json.dumps(graph))
+    elif edit == "shared fixtures":
+        conftest = about_project / "tests/conftest.py"
+        conftest.write_text(conftest.read_text() + "\n# Shared test fixture change.\n")
+    elif edit == "saved output":
+        accepted = about_project / ".bare/runs/add-about/modules/capabilities-greeting"
+        code = accepted / "app/capabilities/greeting/__init__.py"
+        code.write_text(code.read_text() + "\n# Unexpected edit to the accepted output.\n")
+
+    progress = []
+
+    def check_reused_module_before_feature(task):
+        if task.module == "features/about" and task.role == "coder":
+            assert "  capabilities/greeting / level-check: passed" in progress
+            assert ("assert the entire greeting" in task.prompt) == keep_feedback
+        return good(task)
+
+    second, runner = implementation(about_project, check_reused_module_before_feature, out=progress.append)
+    approvals = []
+    assert second.approvals.status("add-about")["approved"] is False
+
+    def request_approval(design, reason):
+        approvals.append(design.change_id)
+        approve(about_project)
+
+    second.request_approval = request_approval
+    assert second.run("add-about")["archived"]
+    assert approvals == ["add-about"]
+    expected = [("features/about", "coder"), ("features/about", "auditor")]
+    if not reuse_greeting:
+        expected[:0] = [("capabilities/greeting", "coder"), ("capabilities/greeting", "auditor")]
+    assert roles(runner) == expected
+
+
+def test_failed_level_check_invalidates_reused_dependents(about_project):
+    class FailingCheck(Commands):
+        def __init__(self, database_suffix):
+            super().__init__()
+            self.database_suffix = database_suffix
+
+        def __call__(self, command, cwd, env):
+            status = super().__call__(command, cwd, env)
+            if command[2:3] == ["ruff"] and env["TEST_DATABASE_URL"].endswith(self.database_suffix):
+                return 1
+            return status
+
+    approve(about_project)
+    first, _ = implementation(about_project, good, commands=FailingCheck("_finalize_check"))
+    with pytest.raises(ImplementationError, match="whole-project check failed"):
+        first.run("add-about")
+
+    design = Project(about_project).change_dir("add-about") / "design.md"
+    design.write_text(design.read_text() + "\nClarify the design rationale.\n")
+    approve(about_project)
+
+    second, runner = implementation(about_project, good, commands=FailingCheck("_greeting_level_check"))
+    with pytest.raises(ImplementationError, match="greeting: checks failed after merging"):
+        second.run("add-about")
+    assert runner.tasks == []
+
+    third, runner = implementation(about_project, good)
+    assert third.run("add-about")["archived"]
+    assert [task.module for task in runner.tasks if task.role == "coder"] == list(MODULES)
+
+
 def test_material_changes_during_implementation_stop_it(about_project):
     approve(about_project)
 

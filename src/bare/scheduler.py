@@ -20,7 +20,7 @@ from bare.approval import Approvals
 from bare.containers import Docker
 from bare.design import Design
 from bare.design import validate as validate_design
-from bare.errors import ApprovalError, ImplementationError, ToolError
+from bare.errors import ApprovalError, ImplementationError, ToolError, ValidationError
 from bare.graph import Module
 from bare.openspec import OpenSpec
 from bare.project import DRAFT_GRAPH_PATH, GRAPH_PATH, Project, validate_change_id
@@ -202,7 +202,9 @@ class Implementation:
         return {
             "change": change_id,
             "plan": design.plan.to_json(),
-            "modules": {id: state.modules[id] for id in sorted(state.modules)},
+            "modules": {
+                id: {key: state.modules[id][key] for key in ("status", "detail")} for id in sorted(state.modules)
+            },
             "baseline": state.baseline,
             "archived": True,
         }
@@ -216,18 +218,17 @@ class Implementation:
             if self.request_approval is None:
                 raise
             self.request_approval(design, error)
-
         approval = self.approvals.verify(change_id)
-        return self._start(change_id, approval.baseline, restart=True)
+        return self._start(change_id, approval.baseline, refresh=True)
 
-    def _start(self, change_id: str, baseline: str, *, restart: bool = False) -> State:
-        state = self._load_state(change_id)
+    def _start(self, change_id: str, baseline: str, *, refresh: bool = False) -> State:
+        previous = self._load_state(change_id)
         run_dir = self._run_dir(change_id)
         base = run_dir / "baseline"
-        if not restart and state is not None and state.baseline == baseline and base.is_dir():
+        if not refresh and previous is not None and previous.baseline == baseline and base.is_dir():
             if snapshot.fingerprint(snapshot.manifest(base)) != baseline:
                 raise ApprovalError("the approved snapshot changed since it was saved")
-            return state
+            return previous
         files = snapshot.manifest(self.project.root)
         if snapshot.fingerprint(files) != baseline:
             raise ApprovalError(
@@ -235,16 +236,81 @@ class Implementation:
                 f"review the change and invoke bare implement {change_id} again"
             )
         run_dir.mkdir(parents=True, exist_ok=True)
+        state = State(change=change_id, baseline=baseline)
         with TemporaryDirectory(dir=run_dir) as directory:
             staged = Path(directory) / "baseline"
             snapshot.copy(self.project.root, staged, files)
             if snapshot.fingerprint(snapshot.manifest(staged)) != baseline:
                 raise ApprovalError("working files changed while copying the approved snapshot")
+            if previous is not None and previous.modules and base.is_dir():
+                state.modules = self._reuse_modules(previous, base, staged, files)
             shutil.rmtree(base, ignore_errors=True)
             staged.rename(base)
-        state = State(change=change_id, baseline=baseline)
         self._save_state(state)
+        if reused := [module for module in state.modules if state.done(module)]:
+            self._out(f"Reusing audited modules from the previous snapshot: {', '.join(reused)}.")
         return state
+
+    def _reuse_modules(
+        self, previous: State, base: Path, staged: Path, files: dict[str, str]
+    ) -> dict[str, dict[str, str]]:
+        """Compare approved designs only when the application's file inputs are identical."""
+        try:
+            old_files = snapshot.manifest(base)
+        except (OSError, ToolError):
+            return {}
+        if snapshot.fingerprint(old_files) != previous.baseline:
+            return {}
+
+        change_id = previous.change
+        change_dir = f"openspec/changes/{change_id}"
+        old_project, new_project = Project(base), Project(staged)
+        planning_paths = {f"{change_dir}/{name}" for name in ("proposal.md", "design.md", "tasks.md")}
+        for project in (old_project, new_project):
+            planning_paths.update(
+                path.relative_to(project.root).as_posix() for path in (project.graph_path, project.draft_graph_path)
+            )
+        spec_dirs = ("openspec/specs/", f"{change_dir}/specs/")
+        for path in snapshot.changes(old_files, files):
+            if path not in planning_paths and not (path.startswith(spec_dirs) and path.endswith("/spec.md")):
+                return {}
+
+        try:
+            old = validate_design(old_project, self.openspec.at(base), change_id)
+        except (ValidationError, ToolError):
+            return {}
+        new = validate_design(new_project, self.openspec.at(staged), change_id)
+        old_modules, new_modules = old.target.modules, new.target.modules
+        old_current, new_current = old.current.modules, new.current.modules
+        common = set(old.plan.affected) & set(new.plan.affected)
+        done = {module for module in common if previous.done(module)}
+        changed = {
+            module
+            for module in old_modules.keys() | new_modules.keys() | old_current.keys() | new_current.keys()
+            if (
+                old_modules.get(module) != new_modules.get(module)
+                or old_current.get(module) != new_current.get(module)
+                or old.specs.get(module) != new.specs.get(module)
+                or prompts.requirement_deltas(old.deltas, module) != prompts.requirement_deltas(new.deltas, module)
+            )
+        }
+        changed.update(set(old.plan.affected) ^ set(new.plan.affected))
+        accepted_root = self._run_dir(change_id) / "modules"
+        for module in done - changed:
+            try:
+                output = _module_files(accepted_root / slug(module), new_modules[module])
+            except (OSError, ToolError):
+                output = {}
+            if not output or snapshot.fingerprint(output) != previous.modules[module].get("output_fingerprint"):
+                changed.add(module)
+
+        invalid = changed | new.target.dependents(changed)
+        reused = {}
+        for module in sorted((common & previous.modules.keys()) - invalid):
+            entry = previous.modules[module]
+            if entry["status"] in {DONE, "failed"}:
+                reused[module] = {key: value for key, value in entry.items() if key != "level_checked"}
+        return reused
 
     def _assemble(self, root: Path, state: State, design: Design) -> None:
         run_dir = self._run_dir(design.change_id)
@@ -275,15 +341,20 @@ class Implementation:
             outcomes = list(pool.map(partial(self._module, design, root, state, profiles), runnable))
         outcomes += [Outcome(id, "blocked", "a dependency failed") for id in blocked]
         for outcome in outcomes:
+            entry = {"status": outcome.status, "detail": outcome.detail}
             if outcome.status == DONE:
                 module = design.target.modules[outcome.module]
                 run_dir = self._run_dir(design.change_id)
                 source = run_dir / "tasks" / slug(outcome.module)
                 accepted = run_dir / "modules" / slug(outcome.module)
                 snapshot.replace_subtrees(source, accepted, (module.code_dir, module.tests_dir))
+                entry["output_fingerprint"] = snapshot.fingerprint(_module_files(accepted, module))
                 shutil.rmtree(source, ignore_errors=True)
-            state.modules[outcome.module] = {"status": outcome.status, "detail": outcome.detail}
+            state.modules[outcome.module] = entry
             self._emit("module_finished", module=outcome.module, status=outcome.status, detail=detail(outcome.detail))
+        if any(outcome.status == DONE for outcome in outcomes):
+            for id in modules:
+                state.modules[id].pop("level_checked", None)
         self._save_state(state)
         self._assemble(root, state, design)
         failed = [outcome for outcome in outcomes if outcome.status != DONE]
@@ -293,16 +364,22 @@ class Implementation:
                 details=[f"{outcome.module}: {outcome.status}: {outcome.detail}" for outcome in failed],
                 needs_design=any(outcome.status == "needs_design" for outcome in failed),
             )
-        for id in runnable:
+        for id in modules:
+            if state.modules[id].get("level_checked") == "yes":
+                continue
             result = self._check(root, design, id, "level-check")
             if not result.passed:
                 state.modules[id] = {
                     "status": "failed",
                     "detail": "checks failed after merging: " + ", ".join(result.failed),
                 }
+                for dependent in design.target.dependents({id}):
+                    state.modules.pop(dependent, None)
                 self._save_state(state)
                 self._emit("module_finished", module=id, status="failed", detail=detail(", ".join(result.failed)))
                 raise ImplementationError(f"{id}: checks failed after merging", details=result.failed)
+            state.modules[id]["level_checked"] = "yes"
+            self._save_state(state)
 
     # -- one module ----------------------------------------------------------
 
