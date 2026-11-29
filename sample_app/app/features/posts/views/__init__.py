@@ -52,6 +52,7 @@ def post_list(posts: Iterable[Post], token: str) -> HTMLResponse:
                 h.h1(class_="text-2xl font-semibold")["Posts"],
                 h.div(class_="flex flex-wrap items-center gap-4")[
                     h.a(href="/posts/new", class_=LINK_CLASSES)["Create a post"],
+                    h.a(href="/profile", hx_boost="false", class_=LINK_CLASSES)["Profile"],
                     h.form(action="/logout", method="post")[
                         _csrf_input(token), button(type="submit", variant="secondary")["Sign out"]
                     ],

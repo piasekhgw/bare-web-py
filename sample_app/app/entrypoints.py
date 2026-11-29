@@ -10,5 +10,6 @@ ROUTERS, SCHEDULED_JOBS = feature_entrypoints(
         "accounts",
         "home",
         "posts",
+        "profile",
     ),
 )

@@ -48,6 +48,14 @@
         "security",
         "ui"
       ]
+    },
+    {
+      "name": "profile",
+      "dependencies": [
+        "auth_session",
+        "database",
+        "ui"
+      ]
     }
   ]
 }

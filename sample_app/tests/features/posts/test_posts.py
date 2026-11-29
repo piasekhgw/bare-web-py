@@ -259,6 +259,24 @@ async def test_empty_list(setup_posts):
     assert 'href="/posts/new"' in page.text
 
 
+@pytest.mark.spec("List own posts", "The posts list offers profile navigation")
+@pytest.mark.parametrize("has_posts", [False, True], ids=["empty", "populated"])
+async def test_profile_navigation(setup_posts, has_posts):
+    browser, db, _ = setup_posts
+    owner = await add_account(db)
+    if has_posts:
+        await add_post(db, owner)
+    await sign_in(browser, db, owner)
+    csrf = await token(browser)
+
+    page = await browser.get("/posts")
+    assert_private(page)
+    assert re.search(r'<a\b(?=[^>]*\bhref="/profile")(?=[^>]*\bhx-boost="false")[^>]*>Profile</a>', page.text)
+    assert 'href="/posts/new"' in page.text
+    assert f'<form action="/logout" method="post"><input type="hidden" name="_csrf" value="{csrf}">' in page.text
+    assert "Sign out</button>" in page.text
+
+
 @pytest.mark.spec("Create and edit a post", "An owner creates and edits a post")
 @pytest.mark.spec("Validate post submissions", "A submitted owner field cannot transfer ownership")
 async def test_create_and_edit(setup_posts):
