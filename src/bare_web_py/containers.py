@@ -15,7 +15,7 @@ from bare_web_py.errors import ToolError
 PROJECT = "/workspace/project"
 ENVIRONMENT = "/opt/bare-venv"
 PYTHON = "/opt/bare-python"
-WORKER = "bare-web-py-worker:0.1"
+WORKER = "bare-web-py-worker:0.2"
 CREDENTIALS = {
     "codex": ("OPENAI_API_KEY", "CODEX_API_KEY"),
     "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
@@ -23,10 +23,11 @@ CREDENTIALS = {
 }
 
 
-DOCKERFILE = """FROM ghcr.io/astral-sh/uv:latest AS uv
+DOCKERFILE = f"""FROM ghcr.io/astral-sh/uv:latest AS uv
 FROM node:24-bookworm
 COPY --from=uv /uv /uvx /usr/local/bin/
 RUN npm install -g @openai/codex @anthropic-ai/claude-code @github/copilot
+RUN mkdir -p {PROJECT}
 """
 
 
@@ -256,8 +257,9 @@ class Docker:
     def _copy_local_cli(self) -> None:
         if not self.local_source:
             return
+        mount_point = PurePosixPath(PROJECT)
         location = PurePosixPath(os.path.normpath(os.path.join(PROJECT, self.local_source)))
-        if location == PurePosixPath("/") or location == PurePosixPath(PROJECT) or location.is_relative_to(PROJECT):
+        if location == PurePosixPath("/") or location == mount_point or location.is_relative_to(mount_point):
             raise ToolError("the local bare-web-py source must be outside the application directory for Docker")
         root = (self.checkout / self.local_source).resolve()
         if not (root / "src/bare_web_py").is_dir():
@@ -265,6 +267,9 @@ class Docker:
         copied = self.state / "bare-source"
         copytree(root / "src", copied / "src", dirs_exist_ok=True, ignore=lambda _, names: {"__pycache__"} & set(names))
         copy2(root / "pyproject.toml", copied / "pyproject.toml")
+        if mount_point.is_relative_to(location):
+            # The read-only source mount hides the mount point from the worker image.
+            (copied / mount_point.relative_to(location)).mkdir(parents=True, exist_ok=True)
         self.package_mount = copied, location.as_posix()
 
     def _sync(self) -> None:
@@ -278,10 +283,10 @@ class Docker:
                 copy2(source, destination)
             else:
                 destination.unlink(missing_ok=True)
-        for command in (["uv", "python", "install", "3.13"], ["uv", "sync", "--locked", "--no-editable"]):
-            result = self.run(command, bootstrap, {}, sync=True)
-            if result.returncode:
-                raise ToolError(f"{' '.join(command)} failed in the Docker worker", details=[self._diagnostics(result)])
+        command = ["uv", "sync", "--locked", "--no-editable"]
+        result = self.run(command, bootstrap, {}, sync=True)
+        if result.returncode:
+            raise ToolError(f"{' '.join(command)} failed in the Docker worker", details=[self._diagnostics(result)])
 
     def _volume_flags(self, *, writable: bool) -> list[str]:
         flags = []
