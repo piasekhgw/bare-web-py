@@ -1,6 +1,7 @@
 import subprocess
 from pathlib import PurePosixPath
 
+from bare_web_py.checker import steps
 from bare_web_py.containers import PROJECT, Docker
 
 
@@ -23,7 +24,7 @@ def test_local_cli_parent_mount_keeps_project_mount_point(tmp_path):
     assert (source / "src/bare_web_py").is_dir()
 
 
-def test_worker_sync_selects_python_from_copied_project_files(tmp_path, monkeypatch):
+def test_worker_sync_prepares_project_and_semgrep_interpreters(tmp_path, monkeypatch):
     project = tmp_path / "sample"
     project.mkdir()
     files = {
@@ -49,4 +50,9 @@ def test_worker_sync_selects_python_from_copied_project_files(tmp_path, monkeypa
 
     docker._sync()
 
-    assert calls == [["uv", "sync", "--locked", "--no-editable"]]
+    semgrep = next(step.command for step in steps() if step.name == "semgrep")
+    interpreter = semgrep[semgrep.index("--python") + 1]
+    assert calls == [
+        ["uv", "sync", "--locked", "--no-editable"],
+        ["uv", "python", "install", interpreter],
+    ]

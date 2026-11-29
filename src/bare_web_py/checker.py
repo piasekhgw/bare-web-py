@@ -19,6 +19,8 @@ from bare_web_py import architecture
 from bare_web_py.graph import DependencyGraph
 from bare_web_py.specs import Spec
 
+# Semgrep uses an interpreter independent of the application's Python version.
+SEMGREP_PYTHON = "3.13"
 Runner = Callable[[list[str], Path, Mapping[str, str] | None], int]
 
 
@@ -54,8 +56,10 @@ def steps(module: str | None = None) -> list[Step]:
         ]
     found += [
         Step("bandit", ["uv", "run", "bandit", "-q", "-c", "pyproject.toml", "-r", code]),
-        # Semgrep does not support the newest Python yet: it runs on its own interpreter.
-        Step("semgrep", ["uvx", "--python", "3.13", "semgrep", "--config", "p/fastapi", "--error", "--quiet", code]),
+        Step(
+            "semgrep",
+            ["uvx", "--python", SEMGREP_PYTHON, "semgrep", "--config", "p/fastapi", "--error", "--quiet", code],
+        ),
     ]
     if not module:
         found.append(Step("dependency audit", ["uv", "audit", "--preview-features", "audit-command"]))

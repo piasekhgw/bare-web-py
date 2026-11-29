@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from shutil import copy2, copytree
 
+from bare_web_py.checker import SEMGREP_PYTHON
 from bare_web_py.errors import ToolError
 
 PROJECT = "/workspace/project"
@@ -283,10 +284,16 @@ class Docker:
                 copy2(source, destination)
             else:
                 destination.unlink(missing_ok=True)
-        command = ["uv", "sync", "--locked", "--no-editable"]
-        result = self.run(command, bootstrap, {}, sync=True)
-        if result.returncode:
-            raise ToolError(f"{' '.join(command)} failed in the Docker worker", details=[self._diagnostics(result)])
+        commands = (
+            ["uv", "sync", "--locked", "--no-editable"],
+            ["uv", "python", "install", SEMGREP_PYTHON],
+        )
+        for command in commands:
+            result = self.run(command, bootstrap, {}, sync=True)
+            if result.returncode:
+                raise ToolError(
+                    f"{' '.join(command)} failed in the Docker worker", details=[self._diagnostics(result)]
+                )
 
     def _volume_flags(self, *, writable: bool) -> list[str]:
         flags = []
