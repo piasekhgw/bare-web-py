@@ -15,7 +15,9 @@ Sends outgoing e-mail (kept in an outbox in tests, printed in development, sent 
 
 #### Scenario: Development prints
 - **WHEN** a message is sent with `APP_ENV=development`
-- **THEN** it is printed to stdout and not sent
+- **THEN** stdout shows the sender, recipient, subject, and decoded plain-text body
+- **AND** a URL in the body can be copied verbatim from its line in stdout
+- **AND** the outbox and SMTP transport receive no message
 
 #### Scenario: Production SMTP
 - **WHEN** a message is sent with `APP_ENV=production`

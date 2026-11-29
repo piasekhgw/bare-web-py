@@ -58,13 +58,22 @@ async def test_test_outbox(outbox):
 
 @pytest.mark.spec("Sending", "Development prints")
 async def test_development_prints(monkeypatch, capsys, outbox, smtp):
-    use_settings(monkeypatch, app_env="development")
+    use_settings(monkeypatch, app_env="development", app_domain="localhost:8000", mail_from="sender@example.com")
+    link = f"{mail.base_url()}/reset-password?token={'x' * 43}"
+    body = f"Witaj, Łucjo!\n\n{link}"
 
-    await mail.send(to="ada@example.com", subject="Hello", body="Welcome")
+    await mail.send(to="ada@example.com", subject="Reset hasła", body=body)
 
     printed = capsys.readouterr().out
-    assert "To: ada@example.com" in printed
-    assert "Welcome" in printed
+    assert printed.splitlines() == [
+        "From: sender@example.com",
+        "To: ada@example.com",
+        "Subject: Reset hasła",
+        "",
+        "Witaj, Łucjo!",
+        "",
+        link,
+    ]
     assert outbox == []
     assert smtp == []
 

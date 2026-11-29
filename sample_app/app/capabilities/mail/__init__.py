@@ -36,7 +36,14 @@ async def deliver(email: EmailMessage) -> None:
         case "production":
             await asyncio.to_thread(_send_over_smtp, email)
         case _:
-            print(email, flush=True)
+            print(
+                f"From: {email['From']}\n"
+                f"To: {email['To']}\n"
+                f"Subject: {email['Subject']}\n\n"
+                f"{email.get_content()}",
+                end="",
+                flush=True,
+            )
 
 
 async def send(*, to: str, subject: str, body: str) -> None:
