@@ -1,8 +1,13 @@
 # bare-web-py
 
+![status: experimental](https://img.shields.io/badge/status-experimental-orange)
+
 **A Python CLI for building FastAPI applications with coding agents.** Give it a feature brief and it produces a design you can review. Once you approve it, the CLI assigns work by module, runs tests on the combined application, and publishes the verified changes to your checkout. The result is ordinary Python source you can edit and deploy independently.
 
 The engineering problem is coordination. Two agents can work on sign-in and private posts at the same time, but both need to agree on how a browser session identifies an account. In bare-web-py, that agreement lives in a specification and a dependency graph. Python uses the graph to decide **what can run in parallel, what each agent can see, and which imports are legal**.
+
+> [!WARNING]
+> **Experimental.** The CLI and development workflow may change between releases.
 
 ## A real change from brief to code
 
