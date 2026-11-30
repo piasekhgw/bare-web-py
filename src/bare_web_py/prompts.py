@@ -243,12 +243,12 @@ def coder(
         )
     if isinstance(module, Capability):
         contract = "implement the public API affected by the approved delta"
-        structure = f"expose that API in {module.code_dir}/__init__.py and list it in a literal __all__."
+        structure = f"re-export that API from {module.code_dir}/__init__.py and list it in a literal __all__."
     else:
         contract = "implement the entrypoints affected by the approved delta"
         structure = (
             "use directories, with no flat files next to the feature's __init__.py. "
-            "Expose the FastAPI routers and scheduled jobs through literal __all__ lists in "
+            "Re-export the FastAPI routers and scheduled jobs through literal __all__ lists in "
             "routes/__init__.py and scheduled_jobs/__init__.py as applicable. bare-web-py registers those exports."
         )
     return (

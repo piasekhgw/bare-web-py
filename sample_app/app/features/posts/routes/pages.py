@@ -13,7 +13,7 @@ from starlette.datastructures import FormData
 from app.capabilities.auth_session import AccountIdDep
 from app.capabilities.database import Post, SessionDep
 from app.capabilities.security import csrf_token, require_csrf
-from app.features.posts.views import Field, post_form, post_list
+from app.features.posts.views.posts import Field, post_form, post_list
 
 router = APIRouter(prefix="/posts")
 

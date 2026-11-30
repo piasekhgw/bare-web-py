@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.capabilities import mail
+from app.capabilities.mail import delivery
 from app.capabilities.mail.config import MailSettings
 
 PRODUCTION = {"app_env": "production", "app_domain": "example.com", "mail_from": "app@example.com"}
@@ -36,13 +37,13 @@ class FakeSMTP:
 @pytest.fixture
 def smtp(monkeypatch):
     FakeSMTP.sessions.clear()
-    monkeypatch.setattr(mail.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(delivery.smtplib, "SMTP", FakeSMTP)
     return FakeSMTP.sessions
 
 
 def use_settings(monkeypatch, **values) -> None:
     settings = MailSettings(**values)
-    monkeypatch.setattr(mail, "get_settings", lambda: settings)
+    monkeypatch.setattr(delivery, "get_settings", lambda: settings)
 
 
 @pytest.mark.spec("Sending", "Test outbox")

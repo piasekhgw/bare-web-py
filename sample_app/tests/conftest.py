@@ -22,9 +22,9 @@ from itsdangerous import TimestampSigner  # noqa: E402
 from psycopg import sql  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 
-from app.capabilities import mail  # noqa: E402
 from app.capabilities.database import config as database_config  # noqa: E402
 from app.capabilities.database import session as database_session  # noqa: E402
+from app.capabilities.mail import delivery  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -96,8 +96,8 @@ async def connection(test_database):
 
 @pytest.fixture(autouse=True)
 def outbox() -> list:
-    mail.outbox.clear()
-    return mail.outbox
+    delivery.outbox.clear()
+    return delivery.outbox
 
 
 @pytest.fixture

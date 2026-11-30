@@ -62,7 +62,7 @@ Require ruff, `pyright --strict`, all spec-derived tests, 100% branch coverage f
 
 ## Module structure
 
-Every module is a Python package.
+Every module is a Python package. Keep `__init__.py` files empty or limited to a short package docstring, explicit re-exports and a literal `__all__`. Define implementation and initialize state in descriptively named modules.
 
 ### Features
 
@@ -80,14 +80,14 @@ Create only directories that are needed. Additional descriptive directories are 
 
 Every feature MUST define at least one entrypoint in `routes/` or `scheduled_jobs/`.
 
-List each exported `APIRouter` in `routes/__init__.py`'s literal `__all__`. List jobs in `scheduled_jobs/__init__.py`'s literal `__all__`. bare-web-py generates the feature registry, and the application loads the listed routers and jobs. Specify routes, protocols and job schedules in OpenSpec.
+Re-export each `APIRouter` from `routes/__init__.py` and each job from `scheduled_jobs/__init__.py`, listing them in the respective literal `__all__`. bare-web-py generates the feature registry, and the application loads the listed routers and jobs. Specify routes, protocols and job schedules in OpenSpec.
 
 Background jobs are not entrypoints.
 
 ### Capabilities
 
 - Internal file and directory structure is unrestricted.
-- Every capability MUST explicitly expose its entire public API through its root `__init__.py` and `__all__`.
+- Every capability MUST explicitly re-export its entire public API through its root `__init__.py` and `__all__`.
 - Other modules may import only these exported symbols, directly from the capability package.
 - The exported symbols MUST match the approved OpenSpec contract.
 - Direct imports from another capability's internal files or subpackages are prohibited.

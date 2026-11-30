@@ -18,8 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.capabilities.auth_session import AccountIdDep
 from app.capabilities.database import Account, AuthRateWindow, AuthSession, PasswordResetGrant, Session
 from app.capabilities.mail import base_url
-from app.features.accounts import routes
-from app.features.accounts.routes import router
+from app.features.accounts.routes import pages, router
 from app.features.accounts.services import fields, recovery
 
 PASSWORD = "  an éxact password  "
@@ -507,7 +506,7 @@ async def test_concurrent_resets(account_app, outbox, independent_requests, monk
     source, email = independent_requests
     second_password = "a different replacement password"
     both_validated = asyncio.Barrier(2)
-    replace_password = routes.replace_password
+    replace_password = pages.replace_password
 
     async def replace_after_both_validate(request, session, digest, password):
         await both_validated.wait()
@@ -523,7 +522,7 @@ async def test_concurrent_resets(account_app, outbox, independent_requests, monk
         generic = await first.get("/reset-password")
         assert generic.status_code == 400
 
-        monkeypatch.setattr(routes, "replace_password", replace_after_both_validate)
+        monkeypatch.setattr(pages, "replace_password", replace_after_both_validate)
         async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
             first_reset = tasks.create_task(reset(first, first_token, NEW))
             second_reset = tasks.create_task(reset(second, second_token, second_password))
@@ -550,8 +549,8 @@ async def test_concurrent_login_and_reset(account_app, outbox, independent_reque
         login_verified = asyncio.Event()
         resume_login = asyncio.Event()
         reset_backend = asyncio.get_running_loop().create_future()
-        verify = routes.verify_password
-        replace = routes.replace_password
+        verify = pages.verify_password
+        replace = pages.replace_password
 
         async def pause_after_verification(password, password_hash):
             verified = await verify(password, password_hash)
@@ -565,8 +564,8 @@ async def test_concurrent_login_and_reset(account_app, outbox, independent_reque
             return await replace(request, session, digest, password)
 
         with monkeypatch.context() as patches:
-            patches.setattr(routes, "verify_password", pause_after_verification)
-            patches.setattr(routes, "replace_password", record_reset_backend)
+            patches.setattr(pages, "verify_password", pause_after_verification)
+            patches.setattr(pages, "replace_password", record_reset_backend)
             async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
                 sign_in_task = tasks.create_task(login(signing_in, email))
                 await login_verified.wait()
@@ -597,7 +596,7 @@ async def test_concurrent_address_limits(account_app, independent_requests, monk
         attempts.append((password, password_hash))
         return False
 
-    monkeypatch.setattr(routes, "verify_password", verify)
+    monkeypatch.setattr(pages, "verify_password", verify)
     async with browser(account_app, source=source) as first, browser(account_app, source=source) as second:
         for _ in range(9):
             assert (await login(first, email)).status_code == 401
